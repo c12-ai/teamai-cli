@@ -20,21 +20,22 @@ afterEach(() => {
 });
 
 describe('projectOnlyGitHookNote (C12 fork)', () => {
-  it('in project-only mode, says worktrees are seeded only at session start and how to seed one', () => {
+  it('in project-only mode, says a new worktree is not seeded at creation and how to seed it', () => {
     vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
 
     const note = projectOnlyGitHookNote(config('project'));
 
     expect(note).toContain('No git hook in project-only mode');
-    expect(note).toContain('linked worktree is not seeded when it is created');
-    expect(note).toContain('run `teamai pull` in it');
+    expect(note).toContain('linked worktree is not seeded when git creates it');
+    expect(note).toContain('Run `teamai pull` in it');
   });
 
   it.each([
     ['project scope without the variable', 'project', undefined],
     ['user scope with the variable', 'user', '1'],
   ] as const)('no note for %s', (_name, scope, env) => {
-    if (env) vi.stubEnv('TEAMAI_PROJECT_ONLY', env);
+    // Stubbed either way, so a TEAMAI_PROJECT_ONLY the test process inherits cannot leak in.
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', env);
 
     expect(projectOnlyGitHookNote(config(scope))).toBeNull();
   });
