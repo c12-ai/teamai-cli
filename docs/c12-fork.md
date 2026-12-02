@@ -44,7 +44,11 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
    - Hooks, built-in and team, go to `.claude/settings.local.json` instead of
      HOME; tools whose only project hook file is committed (Codex:
      `.codex/hooks.json`) get no hooks. No git hook is installed, and pull
-     removes one an earlier run left.
+     removes one an earlier run left. So a new linked worktree is not seeded
+     when git creates it, only by the pull its first session start runs;
+     `doctor` says so in a note (not a failing check), with the fix: run
+     `teamai pull` in the worktree (`projectOnlyGitHookNote` in
+     `src/doctor.ts`).
    - The instruction-channel check (pull, doctor) for such a tool reads the
      project's committed hook file (Codex: `.codex/hooks.json`, read only) and
      passes when a SessionStart command there runs `hook-dispatch session-start
