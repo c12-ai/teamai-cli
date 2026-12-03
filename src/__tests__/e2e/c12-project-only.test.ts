@@ -223,6 +223,8 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
 
     const doctor = await runCLI(['doctor'], true);
     expect(doctor.output).not.toMatch(/Git hook syncs/);
+    // Said, not skipped: a new linked worktree waits for its first session start.
+    expect(doctor.output).toMatch(/No git hook in project-only mode/);
   }, 180_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {
