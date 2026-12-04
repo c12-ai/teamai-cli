@@ -87,8 +87,11 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      sentinel, only a lock naming that dead child). If the supervisor itself
      dies, a watcher (the CLI with `TEAMAI_PREPARE_WATCH`, in a group of its
      own) learns it from a socket the kernel closes on the supervisor's
-     death, reaped or not, ends the child's group and releases the same lock;
-     the child can be blocked in a synchronous git call meanwhile. Exit 0 when
+     death, reaped or not, ends the child's group; whichever way the child
+     ends, the watcher then releases that lock if the dead child still holds
+     it. The child can be blocked in a synchronous git call meanwhile. A
+     lock holder that exited but is not reaped yet (a zombie, Linux `/proc`)
+     counts as gone (`isZombie` in `src/update.ts`). Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not

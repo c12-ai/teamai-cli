@@ -302,10 +302,21 @@ export async function lockState(resolved: string): Promise<'live' | 'stale' | 'm
   }
   try {
     process.kill(parsed.pid, 0);
-    return 'live'; // process alive → lock genuinely held
+    // An exited process its parent has not reaped yet holds nothing (c12 fork).
+    return isZombie(parsed.pid) ? 'stale' : 'live'; // process alive → lock genuinely held
   } catch (err) {
     // EPERM: alive, owned by another user. ESRCH: the owning process is gone.
     return (err as NodeJS.ErrnoException).code === 'EPERM' ? 'live' : 'stale';
+  }
+}
+
+/** Whether `pid` has exited and waits only to be reaped (Linux `/proc`; false where it cannot tell). */
+export function isZombie(pid: number): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+  } catch {
+    return false;
   }
 }
 

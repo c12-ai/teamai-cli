@@ -655,6 +655,31 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
       } finally {
         run.stop();
       }
+      // The same with the watcher held up until the child has ended its own group on the same death (Linux /proc).
+      if (process.platform === 'linux') {
+        const late = await startUnreaped(['pull', '--prepare-checkout', '--deadline', '60']);
+        try {
+          expect(await waitFor(() => fs.existsSync(lock), 20_000)).toBe(true);
+          const childPid = JSON.parse(fs.readFileSync(lock, 'utf8')).holder.pid as number;
+          const parentOf = (pid: string): number => {
+            try {
+              const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+              return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+            } catch {
+              return -1;
+            }
+          };
+          const watcher = Number(fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).find((pid) => parentOf(pid) === childPid && fs.readFileSync(`/proc/${pid}/environ`, 'utf8').includes('TEAMAI_PREPARE_WATCH=')));
+          expect(watcher).toBeGreaterThan(0);
+          process.kill(watcher, 'SIGSTOP');
+          process.kill(late.pid, 'SIGKILL');
+          expect(await waitFor(() => liveOf([childPid]).length === 0, 5_000)).toBe(true);
+          process.kill(watcher, 'SIGCONT');
+          expect(await waitFor(() => !fs.existsSync(lock), 6_000)).toBe(true);
+        } finally {
+          late.stop();
+        }
+      }
     } finally {
       fs.rmSync(path.join(binDir, 'git'), { force: true });
     }

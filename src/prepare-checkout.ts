@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fse from 'fs-extra';
 import type { LocalConfig } from './types.js';
-import { pidNamespace } from './update.js';
+import { isZombie, pidNamespace } from './update.js';
 
 export const NOT_READY_EXIT_CODE = 3;
 export const DEFAULT_PREPARE_DEADLINE_MS = 90_000;
@@ -260,13 +260,22 @@ export function followSupervisor(): void {
  * The watcher of a preparation's child (`TEAMAI_PREPARE_WATCH=<pid>`). Its fd 3
  * is the child's end of a socket only the supervisor holds the other end of:
  * the kernel closes it when the supervisor dies, reaped or not. Then it ends
- * the child's group and releases the partition lock the child named on its
- * stdin. Its stdin closing first means the child ended: nothing to do.
+ * the child's group. Either way the child ends (its stdin closing), it then
+ * releases the partition lock the child named, if the dead child still holds
+ * it: the child may have ended its group itself on the same death, and a
+ * normal end or the supervisor's own cleanup leaves nothing to release.
  */
 export async function watchPreparation(childPid: number): Promise<void> {
   const net = await import('node:net');
   let lockPath: string | undefined;
-  let ending = false;
+  let cleanup: Promise<void> | undefined;
+  const release = (): Promise<void> => cleanup ??= (async () => {
+    const until = Date.now() + 5_000;
+    while (Date.now() < until && processAlive(childPid)) await new Promise((done) => setTimeout(done, 100));
+    if (lockPath === undefined) return;
+    const { releaseDeadHolderLock } = await import('./update.js');
+    await releaseDeadHolderLock(lockPath, childPid);
+  })();
   await new Promise<void>((resolve) => {
     let pending = '';
     process.stdin.setEncoding('utf8');
@@ -275,25 +284,14 @@ export async function watchPreparation(childPid: number): Promise<void> {
       pending = lines.pop() ?? '';
       for (const line of lines) if (line) lockPath = line;
     });
-    process.stdin.on('end', () => { if (!ending) resolve(); });
+    process.stdin.on('end', () => void release().then(resolve));
     process.stdin.on('error', () => undefined);
     const supervisor = new net.Socket({ fd: 3, readable: true, writable: false });
     supervisor.on('data', () => undefined);
     supervisor.on('error', () => undefined);
     supervisor.on('close', () => {
-      if (ending) return;
-      ending = true;
       endGroup(childPid);
-      void (async () => {
-        // The orphaned child is reaped by init; its lock reads stale once it is gone.
-        const until = Date.now() + 5_000;
-        while (Date.now() < until && processAlive(childPid)) await new Promise((done) => setTimeout(done, 100));
-        if (lockPath !== undefined) {
-          const { releaseDeadHolderLock } = await import('./update.js');
-          await releaseDeadHolderLock(lockPath, childPid);
-        }
-        resolve();
-      })();
+      void release().then(resolve);
     });
   });
 }
@@ -301,7 +299,7 @@ export async function watchPreparation(childPid: number): Promise<void> {
 function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
+    return !isZombie(pid);
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'EPERM';
   }

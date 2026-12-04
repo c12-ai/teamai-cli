@@ -591,4 +591,19 @@ describe('releaseDeadHolderLock', () => {
     expect(execFileSync(process.execPath, ['-e', probe, path.join(tmpDir, 'c-payload'), lockPath], { encoding: 'utf8' }).trim()).toBe('busy');
     await releaseLock(lockPath);
   });
+
+  it.skipIf(process.platform !== 'linux')('treats an exited holder its parent has not reaped as gone', async () => {
+    const { spawn } = await import('node:child_process');
+    const parent = spawn('python3', ['-c', 'import subprocess,time\np=subprocess.Popen(["true"])\nprint(p.pid,flush=True)\ntime.sleep(20)'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const pid = await new Promise<number>((resolve) => parent.stdout.once('data', (d: Buffer) => resolve(Number(d.toString().trim()))));
+      const until = Date.now() + 5_000;
+      while (!fs.readFileSync(`/proc/${pid}/stat`, 'utf8').includes(') Z ') && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+      fs.writeFileSync(lockPath, lockOf(pid, OUR_NS, 'zombie'));
+      expect(await releaseDeadHolderLock(lockPath, pid)).toBe(true);
+      expect(fs.existsSync(lockPath)).toBe(false);
+    } finally {
+      parent.kill('SIGKILL');
+    }
+  });
 });
