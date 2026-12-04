@@ -798,7 +798,7 @@ describe('acquireLock', () => {
     const [, payloadArg, optsArg] = exclusive ?? [];
     expect(optsArg).toEqual({ flag: 'wx' });
     const parsed = JSON.parse(payloadArg as string);
-    expect(parsed.pid).toBe(process.pid);
+    expect(parsed.holder.pid).toBe(process.pid);
     expect(typeof parsed.owner).toBe('string');
     expect(parsed.owner.length).toBeGreaterThan(0);
   });

@@ -30,7 +30,7 @@ describe('acquireLock (real fs)', () => {
     expect(await acquireLock(lockPath)).toBe(true);
     expect(fs.existsSync(lockPath)).toBe(true);
     const payload = JSON.parse(fs.readFileSync(lockPath, 'utf-8'));
-    expect(payload.pid).toBe(process.pid);
+    expect(payload.holder.pid).toBe(process.pid);
     expect(typeof payload.owner).toBe('string');
     expect(typeof payload.startedAt).toBe('string');
     await releaseLock(lockPath);
@@ -63,14 +63,14 @@ describe('acquireLock (real fs)', () => {
   it('reclaims a stale lock left by a dead process (JSON payload)', async () => {
     fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' }));
     expect(await acquireLock(lockPath)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid).toBe(process.pid);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     await releaseLock(lockPath);
   });
 
   it('reclaims a stale legacy plain-PID lock from an older teamai version', async () => {
     fs.writeFileSync(lockPath, '999999');
     expect(await acquireLock(lockPath)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid).toBe(process.pid);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     await releaseLock(lockPath);
   });
 
@@ -91,7 +91,7 @@ describe('acquireLock (real fs)', () => {
     );
     expect(results.filter(Boolean)).toHaveLength(1);
     // The surviving lock belongs to this process (the single winner).
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid).toBe(process.pid);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     await releaseLock(lockPath);
     // After release the winner is gone and the path is re-acquirable.
     expect(fs.existsSync(lockPath)).toBe(false);
@@ -126,7 +126,7 @@ describe('acquireLock never takes over a lock another live process may hold (#76
     } finally {
       readFile.mockRestore();
     }
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid).toBe(process.pid);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     await releaseLock(lockPath);
   });
 
@@ -194,7 +194,7 @@ describe('acquireLock never takes over a lock another live process may hold (#76
     } finally {
       link.mockRestore();
     }
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).pid).toBe(process.pid);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
     await releaseLock(lockPath);
   });
@@ -491,5 +491,41 @@ describe('listZombieLocks / removeZombieLocks (#1027)', () => {
     // The reclaim's sentinel is cleaned up behind the removal.
     expect(fs.existsSync(`${dead}.sentinel`)).toBe(false);
     expect(fs.existsSync(`${dead}.lock`)).toBe(false);
+  });
+});
+
+// c12 fork: the host and a Dev Container share a checkout's locks but not a
+// PID namespace, so a pid from the other side means nothing here.
+describe('acquireLock across PID namespaces (c12 fork)', () => {
+  const DEAD_PID = 999_999;
+  // Read the namespace this process writes, from a lock it takes.
+  async function namespaceOfThisProcess(): Promise<string> {
+    const probe = path.join(tmpDir, '.ns-probe');
+    expect(await acquireLock(probe)).toBe(true);
+    const ns = JSON.parse(fs.readFileSync(probe, 'utf-8')).holder.ns as string;
+    await releaseLock(probe);
+    return ns;
+  }
+
+  it('writes no top-level pid, so an older release reads the lock as held', async () => {
+    expect(await acquireLock(lockPath)).toBe(true);
+    const payload = JSON.parse(fs.readFileSync(lockPath, 'utf-8'));
+    expect(payload).not.toHaveProperty('pid');
+    expect(typeof payload.holder.ns).toBe('string');
+    await releaseLock(lockPath);
+  });
+
+  it('never takes over a lock from another PID namespace, whatever its pid or age', async () => {
+    fs.writeFileSync(lockPath, JSON.stringify({ holder: { pid: DEAD_PID, ns: 'other-host/pid:[1]' }, owner: 'container', startedAt: '2000-01-01T00:00:00.000Z' }));
+    expect(await acquireLock(lockPath)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).owner).toBe('container');
+  });
+
+  it('reclaims a dead holder of its own namespace', async () => {
+    const ns = await namespaceOfThisProcess();
+    fs.writeFileSync(lockPath, JSON.stringify({ holder: { pid: DEAD_PID, ns }, owner: 'crashed', startedAt: 'x' }));
+    expect(await acquireLock(lockPath)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
+    await releaseLock(lockPath);
   });
 });
