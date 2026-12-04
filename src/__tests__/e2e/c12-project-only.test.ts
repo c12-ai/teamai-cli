@@ -672,9 +672,12 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
           const watcher = Number(fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).find((pid) => parentOf(pid) === childPid && fs.readFileSync(`/proc/${pid}/environ`, 'utf8').includes('TEAMAI_PREPARE_WATCH=')));
           expect(watcher).toBeGreaterThan(0);
           process.kill(watcher, 'SIGSTOP');
-          process.kill(late.pid, 'SIGKILL');
-          expect(await waitFor(() => liveOf([childPid]).length === 0, 5_000)).toBe(true);
-          process.kill(watcher, 'SIGCONT');
+          try {
+            process.kill(late.pid, 'SIGKILL');
+            expect(await waitFor(() => liveOf([childPid]).length === 0, 5_000)).toBe(true);
+          } finally {
+            process.kill(watcher, 'SIGCONT');
+          }
           expect(await waitFor(() => !fs.existsSync(lock), 6_000)).toBe(true);
         } finally {
           late.stop();

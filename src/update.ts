@@ -498,6 +498,9 @@ export async function acquireLock(
  * removed, and a reclaim in progress leaves this to that reclaimer.
  */
 export async function releaseDeadHolderLock(resolved: string, pid: number): Promise<boolean> {
+  // Read-only first: a missing lock or another holder's is nothing to release, and needs no sentinel write.
+  const seen = await fse.readFile(resolved, 'utf-8').catch(() => null);
+  if (seen === null || parseLockContent(seen)?.pid !== pid) return false;
   const owner = randomUUID();
   const sentinel = `${resolved}.sentinel`;
   try {
