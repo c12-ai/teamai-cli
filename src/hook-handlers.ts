@@ -138,6 +138,9 @@ const pullHandler: HookHandler = {
     const { pull, settleLateUsageReport } = await import('./pull.js');
     const { SessionCaptures } = await import('./session-flow/captures.js');
     const before = config && await SessionCaptures.checkoutDelivery(config, tool);
+    // After a Claude session's foreground preparation (c12 fork), wait for it to
+    // let go of the lock rather than skip this refresh.
+    if (config && tool === 'claude' && (await import('./types.js')).isProjectOnly(config)) await lockFreed(config, 60_000);
     if (config && await needsPreparation(hintCwd, config)) await prepareCheckout(hintCwd, 'session-start');
     else await pull({ silent: true });
     if (config && before) await SessionCaptures.markTeamChanged(config, tool, stdin, before);
@@ -1090,6 +1093,15 @@ const teamRulesHandler: HookHandler = {
   },
 };
 
+/** Wait up to `ms` for the partition lock of `config` to be free (it may still be held by the session's foreground preparation). */
+async function lockFreed(config: LocalConfig, ms: number): Promise<void> {
+  const { getDataHome, SYNC_LOCK_FILENAME } = await import('./types.js');
+  const { lockState } = await import('./update.js');
+  const lock = path.join(getDataHome(config), SYNC_LOCK_FILENAME);
+  const until = Date.now() + ms;
+  while (Date.now() < until && await lockState(lock).catch(() => 'missing') === 'live') await new Promise((resolve) => setTimeout(resolve, 500));
+}
+
 /** How long a Claude session start may prepare its checkout before it answers anyway (c12 fork). */
 const SESSION_PREPARE_MS = 25_000;
 /** The handler's own budget: above SESSION_PREPARE_MS, below the 45 s hard exit of a Claude session-start dispatch (index.ts). */
@@ -1149,8 +1161,9 @@ const prepareSessionHandler: HookHandler = {
     const { isProjectOnly } = await import('./types.js');
     if (tool !== 'claude' || !config || !isProjectOnly(config) || stdin.source === 'resume') return null;
     if (!await toolMayDeliver(stdin, tool, config)) return null;
-    const { checkoutReadiness, prepareAndCheck } = await import('./prepare-checkout.js');
+    const { checkoutReadiness, prepareAndCheck, restoreOnlineGitEnv } = await import('./prepare-checkout.js');
     const readyAtEntry = (await checkoutReadiness(config)).ready;
+    let unfinished: string | null = null;
     if (readyAtEntry) {
       const started = await clientStartMs();
       if (started !== null && !await teamFilesNewerThan(config, started - 1_000)) return null;
@@ -1160,13 +1173,20 @@ const prepareSessionHandler: HookHandler = {
       // goes out with what is on disk; the process exits after it, ending the delivery.
       const prepared = prepareAndCheck(cwd).catch((e: unknown): { ready: false; reason: string } => ({ ready: false, reason: e instanceof Error ? e.message : String(e) }));
       const outcome = await Promise.race([prepared, new Promise<null>((resolve) => setTimeout(() => resolve(null), SESSION_PREPARE_MS).unref())]);
-      if (outcome === null || !outcome.ready) log.persist(`prepare-session: ${cwd} is not ready: ${outcome === null ? 'deadline' : outcome.reason}`);
+      // The online refresh this process starts next needs the member's git credential helpers back.
+      if (outcome === null) restoreOnlineGitEnv();
+      if (outcome === null || !outcome.ready) {
+        unfinished = outcome === null ? `not finished within ${SESSION_PREPARE_MS / 1000}s` : outcome.reason;
+        log.persist(`prepare-session: ${cwd} is not ready: ${unfinished}`);
+      }
     }
     const { loadTeamConfig } = await import('./config.js');
     const teamConfig = await loadTeamConfig(config.repo.localPath);
     const { unconditionalTeamRulesContext } = await import('./resources/rules.js');
     const rules = teamConfig ? await unconditionalTeamRulesContext(teamConfig, config) : null;
-    const notice = 'TeamAI delivered the team skills and rules into this checkout as this session started.';
+    const notice = unfinished === null
+      ? 'TeamAI delivered the team skills and rules into this checkout as this session started.'
+      : `TeamAI could not finish preparing this checkout as this session started (${unfinished}): some team skills or rules may be missing until the background refresh delivers them.`;
     return JSON.stringify({
       hookSpecificOutput: { hookEventName: 'SessionStart', reloadSkills: true, additionalContext: rules ? `${notice}\n\n${rules}` : notice },
     });

@@ -1,3 +1,4 @@
+import { pidNamespace } from '../update.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -2049,7 +2050,8 @@ steps:
 `);
     const lock = driverLockPath(config, runId);
     fs.mkdirSync(path.dirname(lock), { recursive: true });
-    fs.writeFileSync(lock, JSON.stringify({ pid: 2147483647, owner: 'dead' }));
+    // A dead holder in this process's own PID namespace (c12 fork: an older release's lock names none and is held).
+    fs.writeFileSync(lock, JSON.stringify({ holder: { pid: 2147483647, ns: pidNamespace() }, owner: 'dead' }));
     expect(await runLocalDriver(config, runId, workspace)).toMatchObject({ data: { done: { outcome: 'succeeded' } } });
     const absent = 'r0123456789abcdef';
     expect(await runLocalDriver(config, absent, workspace)).toMatchObject({ error: { code: 'run_not_found' } });

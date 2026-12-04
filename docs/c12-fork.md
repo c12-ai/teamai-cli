@@ -59,11 +59,16 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      `teamai pull --prepare-checkout` there instead: it delivers from the team
      clone as last fetched (no fetch, no credential helper), repairs what is
      missing with a forced local sync, and checks the checkout against what
-     the team delivers now: each desired skill as pull writes it, each rule
-     with its rendered bytes, each agent and instruction file present, for
-     every enabled tool; the record at the clone's revision; Codex's
-     SessionStart hook in its committed (tracked) hooks file, run as a
-     command. A team config it cannot read is not ready. One deadline,
+     the team delivers now: each desired skill as pull writes it (its
+     destination judged with the checkout's record, as delivery judges it),
+     each rule and agent with its rendered bytes, every instruction file as
+     pull's own plan would leave it, each of those files on the checkout's
+     record; the record at the clone's revision, naming every enabled tool;
+     Codex's SessionStart hook in its committed (tracked) hooks file, as a
+     command entry that fires on a new session. A team config it cannot read
+     is not ready. Its offline git settings are undone when it ends (or when
+     a Claude hook stops waiting for it), so the online refresh keeps the
+     member's credential helpers. One deadline,
      counted from command entry (`--deadline`, default 90 s). Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
@@ -80,8 +85,10 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      answers `reloadSkills: true` and the unconditional team rules as
      `additionalContext`; a rule with `paths:` stays in its file. It answers
      the same way when team files changed after the client started. A Claude
-     session's detached pull starts after the foreground pass, so it cannot
-     finish a delivery between Claude's scan and that check. The dispatcher
+     session's detached pull starts after the foreground pass, and waits for
+     its lock instead of skipping, so it cannot finish a delivery between
+     Claude's scan and that check. A preparation that did not finish is said
+     so in the context, not reported as delivered. The dispatcher
      keeps `reloadSkills` from any handler (`prepareSessionHandler` in
      `src/hook-handlers.ts`, `mergeHookOutputs` in `src/hook-dispatch.ts`).
    - The instruction-channel check (pull, doctor) for such a tool reads the

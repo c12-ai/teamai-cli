@@ -182,9 +182,11 @@ export async function holdsTeamVersion(previous: DeliveredHashes | undefined, it
     const stat = await fse.lstat(file).catch(() => null);
     if (!stat?.isFile() || await fileHash(file) !== hash) return false;
   }
-  // CONTRIBUTORS is not recorded, but pull copies it: compare it too.
-  const contributors = path.join(item.sourcePath, CONTRIBUTORS_FILE);
-  if (await fse.pathExists(contributors) && await fileHash(contributors) !== await fileHash(path.join(dest, CONTRIBUTORS_FILE))) return false;
+  // CONTRIBUTORS files are not recorded, but pull copies them, at any depth: compare them too.
+  for (const file of await listFilesRecursive(item.sourcePath)) {
+    if (path.basename(file) !== CONTRIBUTORS_FILE) continue;
+    if (await fileHash(path.join(item.sourcePath, file)) !== await fileHash(path.join(dest, file))) return false;
+  }
   return true;
 }
 

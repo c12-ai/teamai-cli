@@ -130,6 +130,12 @@ program
     // silent path that must never move 12MB, and only write commands trigger a
     // move (read-only commands use the double-read fallback). Dry-run previews.
     const name = actionCommand.name();
+    // `pull --prepare-checkout` (c12 fork): its deadline counts from here, before any migration below.
+    if (name === 'pull' && actionCommand.opts().prepareCheckout && !opts.dryRun) {
+      const seconds = actionCommand.opts().deadline === undefined ? undefined : Number(actionCommand.opts().deadline);
+      const { DEFAULT_PREPARE_DEADLINE_MS, startPrepareDeadline } = await import('./prepare-checkout.js');
+      if (seconds === undefined || seconds > 0) startPrepareDeadline(seconds === undefined ? DEFAULT_PREPARE_DEADLINE_MS : seconds * 1000, process.cwd());
+    }
     if (TEAMAI_HOOK_SUBCOMMANDS.includes(name as (typeof TEAMAI_HOOK_SUBCOMMANDS)[number])) return;
     if (!triggersMigration(actionCommand)) return;
     try {

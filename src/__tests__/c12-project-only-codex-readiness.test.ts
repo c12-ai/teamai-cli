@@ -6,6 +6,7 @@
  * hooks file whose only suggested fix (`teamai hooks inject`) cannot work in
  * this mode, and must never write it.
  */
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
@@ -45,6 +46,14 @@ beforeEach(async () => {
   } as unknown as LocalConfig;
 });
 
+/** Commit everything in `dir`, a fresh repository: the hooks file is the project's own then. */
+function commit(dir: string): void {
+  const git = (...args: string[]): void => { execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, stdio: 'ignore' }); };
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'hooks');
+}
+
 afterEach(async () => {
   vi.unstubAllEnvs();
   await fse.remove(tmp);
@@ -60,12 +69,25 @@ describe('channelReadiness codex-hooks in project-only mode (C12 fork)', () => {
     const dir = tool === 'codex' ? '.codex' : `.${tool}`;
     const file = path.join(project, dir, 'hooks.json');
     await fse.outputJson(file, hooksFile(command), { spaces: 2 });
+    commit(project);
     const before = await fse.readFile(file, 'utf8');
 
     const channel = await channelReadiness(tool, 'codex-hooks', { teamConfig: teamConfig(), localConfig: config });
 
     expect(channel.ready).toBe(true);
     expect(await fse.readFile(file, 'utf8')).toBe(before);
+  });
+
+  // c12 fork: the project's committed file, run as a command on a new session.
+  it.each([
+    ['an untracked hooks file', './.tools/bin/teamai hook-dispatch session-start --tool codex', false],
+    ['a command that only prints the text', 'echo ./.tools/bin/teamai hook-dispatch session-start --tool codex', true],
+    ['a commented-out command', '# ./.tools/bin/teamai hook-dispatch session-start --tool codex', true],
+  ])('not ready with %s', async (_name, command, committed) => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    await fse.outputJson(path.join(project, '.codex', 'hooks.json'), hooksFile(command));
+    if (committed) commit(project);
+    expect((await channelReadiness('codex', 'codex-hooks', { teamConfig: teamConfig(), localConfig: config })).ready).toBe(false);
   });
 
   it.each([

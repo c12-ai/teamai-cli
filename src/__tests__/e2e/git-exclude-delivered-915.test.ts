@@ -1288,6 +1288,8 @@ describe('explicit commands and layout migrations never delete a file the busine
       setup: (m) => commit(m, { '.claude/skills/teamai/references/uninstall.md': retiredReference }),
       trigger: (m) => m.ok(['pull', '--force']).output,
       kept: '.claude/skills/teamai/references/uninstall.md',
+      // A file the repository tracks in a skill folder makes the folder the repository's (c12 fork): no stub there.
+      trackedSkill: '.claude/skills/teamai',
     },
   ];
 

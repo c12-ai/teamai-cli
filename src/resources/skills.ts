@@ -23,7 +23,7 @@ import { gitUntracked } from '../git-exclude.js';
 import { openPrDestinations, recordedNamespace } from '../utils/pending-push.js';
 import { splitFrontmatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import {
-  blockingEntries, deliveredSkillFiles, holdsTeamVersion, removeDeliveredSkillFiles, describeKeptDir, describeMembersDirLeft, describeMembersFile, describeMembersLink, describeSkippedLink, isLink, judgeCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy,
+  blockingEntries, deliveredSkillFiles, holdsTeamVersion, openLedger, removeDeliveredSkillFiles, describeKeptDir, describeMembersDirLeft, describeMembersFile, describeMembersLink, describeSkippedLink, isLink, judgeCopy, keepsEditedCopy, keepsTrackedCopy,
   isRecordedFromTeamSkill, isTeamSkillAsDelivered, isUneditedSkillCopy, membersLinkAt, ownsSkillDir, recordDelivered, recordedUnder, teamaiSkillFiles,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
@@ -254,12 +254,8 @@ export function skillTargetsFor(
     // A team that points Codex's own folder at `.agents/skills` has one copy: nothing to retire.
     if (resolveReal(own) === resolveReal(shared) || !await pathExists(own) || await tracked(own)) return;
     const origin = skillOrigin(localConfig.repo.localPath, skillName);
-    // An edited copy goes only on the record's proof, with a warning; a matching name proves nothing.
-    const removal = await judgeRemoval(previous, own, origin);
-    if (removal === 'notTeamais' || (removal === 'edited' && recordedUnder(previous ?? {}, own).length === 0)) {
-      log.warn(`Codex skill conflict for ${skillName}: keeping different copies in ${SHARED_AGENT_SKILLS_PATH} and ${configuredSkillsPath}`);
-      return;
-    }
+    // File by file: a recorded file goes (an edited one with a warning), an
+    // unrecorded one only on the team history's proof; anything else stays.
     if (!await mayDeleteSkillCopy(localConfig, own)) return;
     if (await removeDeliveredSkillFiles(previous, own, origin, `skills/${skillName}`, undefined, shared)) {
       log.debug(`Removed TeamAI skill ${skillName} from ${configuredSkillsPath}: Codex reads it from ${SHARED_AGENT_SKILLS_PATH}`);
@@ -1334,6 +1330,20 @@ export class SkillsHandler extends ResourceHandler {
     item: ResourceItem,
   ): Promise<DeliveryTarget[]> {
     return this.resolveTargets(teamConfig, localConfig, item);
+  }
+
+  /**
+   * Where `item` lands, judged with the checkout's delivery record as pull
+   * judges it (c12 fork): a shared copy teamai recorded stays teamai's even
+   * with a member's note beside it. No source path, so no reconciliation runs.
+   */
+  async expectedTargets(
+    teamConfig: TeamaiConfig,
+    localConfig: LocalConfig,
+    item: ResourceItem,
+    previous: DeliveredHashes | undefined,
+  ): Promise<DeliveryTarget[]> {
+    return this.resolveTargets(teamConfig, localConfig, item, undefined, openLedger(previous));
   }
 
   /**

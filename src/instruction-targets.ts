@@ -307,11 +307,22 @@ export async function committedSessionHookReadiness(
   const groups = typeof hooks === 'object' && hooks !== null ? (hooks as { SessionStart?: unknown }).SessionStart : undefined;
   // A teamai launcher run as a command (c12 fork): not text an `echo` prints.
   const dispatch = new RegExp(`(?:^|[\\s;&|(/"'])teamai["']?\\s+hook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`);
-  const printed = /^\s*(?:echo|printf|true|:)(?:\s|$)/;
+  const printed = /^\s*(?:#|echo|printf|true|:)(?:\s|$)/;
+  // A group that fires on a new session: no matcher, or one that matches `startup`.
+  const onStartup = (matcher: unknown): boolean => {
+    if (matcher === undefined || matcher === '' || matcher === '*') return true;
+    try {
+      return typeof matcher === 'string' && new RegExp(matcher).test('startup');
+    } catch {
+      return false;
+    }
+  };
   const runs = Array.isArray(groups) && groups.some((group: unknown) => {
-    const entries = typeof group === 'object' && group !== null ? (group as { hooks?: unknown }).hooks : undefined;
+    if (typeof group !== 'object' || group === null || !onStartup((group as { matcher?: unknown }).matcher)) return false;
+    const entries = (group as { hooks?: unknown }).hooks;
     return Array.isArray(entries) && entries.some((entry: unknown) => {
-      const command = typeof entry === 'object' && entry !== null ? String((entry as { command?: unknown }).command ?? '') : '';
+      if (typeof entry !== 'object' || entry === null || (entry as { type?: unknown }).type !== 'command') return false;
+      const command = String((entry as { command?: unknown }).command ?? '');
       return dispatch.test(command) && !printed.test(command);
     });
   });

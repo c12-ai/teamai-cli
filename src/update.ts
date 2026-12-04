@@ -216,7 +216,7 @@ interface LockPayload {
 let currentNamespace: string | undefined;
 
 /** This process's PID namespace: the host name, and on Linux the pid namespace inode. */
-function pidNamespace(): string {
+export function pidNamespace(): string {
   if (currentNamespace === undefined) {
     let inode = '';
     try {

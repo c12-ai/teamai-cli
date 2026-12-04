@@ -381,6 +381,22 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     const unrecorded = await prepare();
     expect(unrecorded.code, unrecorded.output).toBe(0);
     expect(fs.existsSync(ruleFile)).toBe(true);
+    // An emptied agent and an emptied record are not ready; a run repairs both (Codex review of PR 20, round 2).
+    const agentFile = path.join(worktree, '.claude/agents/team-agent.md');
+    fs.writeFileSync(agentFile, '');
+    const emptyAgent = await prepare();
+    expect(emptyAgent.code, emptyAgent.output).toBe(0);
+    expect(read(worktree, '.claude/agents/team-agent.md').length).toBeGreaterThan(0);
+    const emptied = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    for (const record of Object.values(emptied.lastPullByWorkspace) as Array<{ root?: string; delivered?: Record<string, string>; targets?: string[] }>) {
+      if (record.root === worktree) { record.delivered = {}; record.targets = []; }
+    }
+    fs.writeFileSync(stateFile, JSON.stringify(emptied));
+    const reRecorded = await prepare();
+    expect(reRecorded.code, reRecorded.output).toBe(0);
+    const after = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const own = (Object.values(after.lastPullByWorkspace) as Array<{ root?: string; delivered?: Record<string, string> }>).find((record) => record.root === worktree);
+    expect(Object.keys(own?.delivered ?? {}).length).toBeGreaterThan(0);
     // Codex without its committed SessionStart hook is not ready, and the reason says so.
     writeFile(worktree, '.codex/hooks.json', '{"hooks":{}}\n');
     git(['add', '-A'], worktree);
@@ -388,6 +404,52 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     const noHook = await prepare(['--deadline', '30']);
     expect(noHook.code, noHook.output).toBe(3);
     expect(noHook.output).toMatch(/not ready: Codex has no committed teamai SessionStart hook/);
+  }, 240_000);
+
+  it('keeps a recorded shared skill teamai\'s with a member note beside it, honours a tracked built-in skill folder, and retires an unrecorded legacy copy file by file', async () => {
+    const seed = path.join(sandbox, `seed-r2-${path.basename(project)}`);
+    const r2Remote = path.join(sandbox, `team-r2-${path.basename(project)}.git`);
+    git(['clone', '-q', remote, seed], sandbox);
+    writeFile(seed, 'skills/alpha/SKILL.md', '---\nname: alpha\ndescription: d\n---\nTeam alpha.\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'alpha'], seed);
+    git(['clone', '-q', '--bare', seed, r2Remote], sandbox);
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', `url.${r2Remote}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${r2Remote}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+    // The project tracks a note inside the built-in teamai skill's shared folder.
+    writeFile(project, '.agents/skills/teamai/NOTE.md', 'Ours.\n');
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'tracked note'], project);
+
+    // An older delivery to Codex's own folder, then its record lost, with a member note added.
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    expect(fs.existsSync(path.join(project, '.codex/skills/alpha/SKILL.md'))).toBe(true);
+    writeFile(project, '.codex/skills/alpha/notes.md', 'member notes\n');
+    const stateFile = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'state.json')).find((file) => fs.existsSync(file))!;
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    for (const record of Object.values(state.lastPullByWorkspace) as Array<{ delivered?: Record<string, string> }>) {
+      for (const file of Object.keys(record.delivered ?? {})) if (file.includes('/.codex/skills/alpha/')) delete record.delivered![file];
+    }
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+
+    const init = await runCLI([...INIT.slice(0, -2), 'agy', '--force'], true);
+    expect(init.code, init.output).toBe(0);
+    const pull = await runCLI(['pull', '--force'], true);
+    expect(pull.code, pull.output).toBe(0);
+    // Legacy copy: the team's unchanged file went on the history's proof, the note stayed.
+    expect(fs.existsSync(path.join(project, '.codex/skills/alpha/SKILL.md')), pull.output).toBe(false);
+    expect(read(project, '.codex/skills/alpha/notes.md')).toBe('member notes\n');
+    // Tracked built-in folder: no stub written into it, and none in Codex's own folder either.
+    expect(fs.existsSync(path.join(project, '.agents/skills/teamai/SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.codex/skills/teamai/SKILL.md'))).toBe(false);
+    // A member's note in the recorded shared copy keeps it teamai's: the checkout is ready.
+    writeFile(project, '.agents/skills/alpha/my-note.md', 'Mine.\n');
+    const ready = await runCLI(['pull', '--prepare-checkout'], true);
+    expect(ready.code, ready.output).toBe(0);
+    expect(read(project, '.agents/skills/alpha/my-note.md')).toBe('Mine.\n');
   }, 240_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {

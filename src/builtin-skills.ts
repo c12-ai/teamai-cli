@@ -580,7 +580,9 @@ export async function deployBuiltinSkills(
       // name is the CLI's (`isCliOwnedSkillName`), so an existing shared copy
       // takes the stub; its files are judged by what a release shipped.
       const ownsShared = async (dir: string): Promise<boolean> => allowsSkillDirectory(baseDir, dir);
-      const destDir = await skillTarget({ tool, skillName, ownsShared }) ?? path.join(target.skillsDir, skillName);
+      const destDir = await skillTarget({ tool, skillName, ownsShared });
+      // No place: the tool cannot receive it, or the repository tracks a skill of that name (c12 fork).
+      if (destDir === null) continue;
 
       try {
         // Deployment and pruning follow the same repository boundary.
