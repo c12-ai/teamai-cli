@@ -27,7 +27,7 @@ describe('projectOnlyGitHookNote (C12 fork)', () => {
 
     expect(note).toContain('No git hook in project-only mode');
     expect(note).toContain('linked worktree is not seeded when git creates it');
-    expect(note).toContain('Run `teamai pull` in it');
+    expect(note).toContain('Run `teamai pull --prepare-checkout` in it before an agent starts');
   });
 
   it.each([

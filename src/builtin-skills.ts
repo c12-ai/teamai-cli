@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fse from 'fs-extra';
 import { fileContentEqual, pathExists, remove } from './utils/fs.js';
+import { gitUntracked } from './git-exclude.js';
 import { log } from './utils/logger.js';
 import { warnOnce } from './utils/warn-once.js';
 import type { TeamaiConfig, LocalConfig } from './types.js';
@@ -504,7 +505,8 @@ async function packagedBuiltinSkillNames(builtinDir: string): Promise<string[]> 
 /** Pull's line for the `SKILL.md` in `destDir` it keeps in place of the built-in skill, or null when there is none to keep. */
 export async function keptStubLine(destDir: string, skillName: string): Promise<string | null> {
   const stub = path.join(destDir, 'SKILL.md');
-  if (!await pathExists(stub)) return null;
+  // A stub git still has in its index, though gone from disk, is the repository's too (c12 fork).
+  if (!await pathExists(stub)) return await gitUntracked(stub, 'entry') ? null : `Kept ${stub}: this repository tracks it. Restore or remove it with git to receive the built-in skill.`;
   if ((await fs.promises.lstat(stub)).isFile() && !await keepsTrackedCopy(stub)
     && await isOwnedFile(stub, 'SKILL.md', await ownedSkillFiles(skillName))) return null;
   return `Kept ${stub}: it is tracked or contains member instructions. Remove it to receive the built-in skill.`;

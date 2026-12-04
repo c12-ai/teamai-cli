@@ -810,7 +810,10 @@ describe('acquireLock', () => {
     // for real in lock-atomic.test.ts.)
     mockedFse.link.mockImplementation((_tmp: string, target: string) =>
       target === '/tmp/test-lock' ? Promise.reject(eexist()) : Promise.resolve(undefined));
-    mockedFse.readFile.mockResolvedValue('99999999'); // dead pid → stale
+    // A dead pid in this process's own namespace → stale (c12 fork: a legacy lock names none and is held).
+    let ns = os.hostname();
+    try { ns = `${ns}/${fs.readlinkSync('/proc/self/ns/pid')}`; } catch { /* no /proc */ }
+    mockedFse.readFile.mockResolvedValue(JSON.stringify({ holder: { pid: 99999999, ns }, owner: 'dead' }));
     mockedFse.rename.mockResolvedValue(undefined);
 
     const result = await acquireLock('/tmp/test-lock');

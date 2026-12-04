@@ -294,9 +294,12 @@ export async function lockState(resolved: string): Promise<'live' | 'stale' | 'm
   // A pid from another PID namespace says nothing here: held, whatever its age
   // (c12 fork). Never taken over on age, as a paused holder can outlast any
   // limit; the waiter gives up instead. An older release's lock names no
-  // namespace and is judged by its pid as before, so a crash's leftover is
-  // still reclaimed.
-  if (parsed.ns !== undefined && parsed.ns !== pidNamespace()) return 'live';
+  // namespace, so its pid may be the host's or the container's: held too.
+  // A crash's leftover of that kind is removed by hand (the warning names it).
+  if (parsed.ns !== pidNamespace()) {
+    if (parsed.ns === undefined) log.warn(`${resolved} was written by an older teamai and names no PID namespace; treating it as held. Remove it if no teamai runs on this checkout, on the host or in a container.`);
+    return 'live';
+  }
   try {
     process.kill(parsed.pid, 0);
     return 'live'; // process alive → lock genuinely held

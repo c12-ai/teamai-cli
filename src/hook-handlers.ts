@@ -1091,9 +1091,9 @@ const teamRulesHandler: HookHandler = {
 };
 
 /** How long a Claude session start may prepare its checkout before it answers anyway (c12 fork). */
-const SESSION_PREPARE_MS = 20_000;
-/** The handler's own budget: above SESSION_PREPARE_MS, below Claude Code's 60 s hook timeout. */
-const SESSION_PREPARE_TIMEOUT_MS = 30_000;
+const SESSION_PREPARE_MS = 25_000;
+/** The handler's own budget: above SESSION_PREPARE_MS, below the 45 s hard exit of a Claude session-start dispatch (index.ts). */
+const SESSION_PREPARE_TIMEOUT_MS = 35_000;
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'login']);
 
 /**
@@ -1149,18 +1149,18 @@ const prepareSessionHandler: HookHandler = {
     const { isProjectOnly } = await import('./types.js');
     if (tool !== 'claude' || !config || !isProjectOnly(config) || stdin.source === 'resume') return null;
     if (!await toolMayDeliver(stdin, tool, config)) return null;
-    const { checkoutReadiness } = await import('./prepare-checkout.js');
+    const { checkoutReadiness, prepareAndCheck } = await import('./prepare-checkout.js');
     const readyAtEntry = (await checkoutReadiness(config)).ready;
     if (readyAtEntry) {
       const started = await clientStartMs();
       if (started !== null && !await teamFilesNewerThan(config, started - 1_000)) return null;
     } else {
-      const { pull } = await import('./pull.js');
-      const delivered = pull({ silent: true, inline: true, localOnly: true }).catch((e: unknown) => {
-        log.debug(`prepare-session: delivery failed: ${e instanceof Error ? e.message : String(e)}`);
-      });
-      // Past the budget the answer goes out with what is on disk; the process exits after it, ending the delivery.
-      await Promise.race([delivered, new Promise((resolve) => setTimeout(resolve, SESSION_PREPARE_MS).unref())]);
+      const cwd = resolveHookCwd(stdin) ?? process.cwd();
+      // The checked preparation, repair included. Past the budget the answer
+      // goes out with what is on disk; the process exits after it, ending the delivery.
+      const prepared = prepareAndCheck(cwd).catch((e: unknown): { ready: false; reason: string } => ({ ready: false, reason: e instanceof Error ? e.message : String(e) }));
+      const outcome = await Promise.race([prepared, new Promise<null>((resolve) => setTimeout(() => resolve(null), SESSION_PREPARE_MS).unref())]);
+      if (outcome === null || !outcome.ready) log.persist(`prepare-session: ${cwd} is not ready: ${outcome === null ? 'deadline' : outcome.reason}`);
     }
     const { loadTeamConfig } = await import('./config.js');
     const teamConfig = await loadTeamConfig(config.repo.localPath);

@@ -57,22 +57,29 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      removes one an earlier run left. So a new linked worktree is not seeded
      when git creates it. The project's own worktree setup runs
      `teamai pull --prepare-checkout` there instead: it delivers from the team
-     clone as last fetched (no fetch, no credential helper), repairs an
-     incomplete record with a forced local sync, and checks the checkout's
-     record against the disk (every file, every enabled tool, the clone's
-     revision, Codex's committed SessionStart hook) under one deadline
-     (`--deadline`, default 90 s). Exit 0 when ready; exit 3 names why not
-     (`not-a-project-checkout`, `no-team-clone`, `lock-held`, `deadline`,
-     `not-ready: …`). A team `scripts.postDeploy` does not run there; the
-     output names `teamai script run postDeploy` (`src/prepare-checkout.ts`).
+     clone as last fetched (no fetch, no credential helper), repairs what is
+     missing with a forced local sync, and checks the checkout against what
+     the team delivers now: each desired skill as pull writes it, each rule
+     with its rendered bytes, each agent and instruction file present, for
+     every enabled tool; the record at the clone's revision; Codex's
+     SessionStart hook in its committed (tracked) hooks file, run as a
+     command. A team config it cannot read is not ready. One deadline,
+     counted from command entry (`--deadline`, default 90 s). Exit 0 when
+     ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
+     `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
+     `--dry-run`: it writes by design. A team `scripts.postDeploy` does not
+     run there; the output names `teamai script run postDeploy`
+     (`src/prepare-checkout.ts`).
      `doctor` notes the missing git hook (not a failing check) and names that
      command (`projectOnlyGitHookNote` in `src/doctor.ts`).
    - Claude reads its rules and skills before its SessionStart hook runs. A
      Claude session that starts in a checkout that is not ready (one no
-     setup prepared) prepares it in the foreground (bounded at 20 s), then
+     setup prepared) runs the same checked preparation in the foreground
+     (bounded at 25 s; a Claude session-start dispatch exits after 45 s, not
+     the 7 s other hosts need), then
      answers `reloadSkills: true` and the unconditional team rules as
      `additionalContext`; a rule with `paths:` stays in its file. It answers
-     the same way when team files changed after the client started. The
+     the same way when team files changed after the client started. A Claude
      session's detached pull starts after the foreground pass, so it cannot
      finish a delivery between Claude's scan and that check. The dispatcher
      keeps `reloadSkills` from any handler (`prepareSessionHandler` in
@@ -151,11 +158,11 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
     lock from another PID namespace (the host and a Dev Container sharing a
     checkout) is held whatever its age, never taken over; the waiter gives
     up. Older releases read the file as naming no owner and treat it as held.
-    Their own locks name no namespace and are judged by pid as before, so a
-    crash's leftover is still reclaimed (one mixed-version window: an old
-    and a new process on one checkout during the upgrade itself). Recovery
-    from a foreign holder that died: stop every teamai on that checkout, host
-    and container, then remove the lock file. (`lockState` in `src/update.ts`.)
+    Their own locks name no namespace, so their pid may be the host's or a
+    container's: held too, with a warning. A dead holder in this process's
+    own namespace is reclaimed as before. Recovery from a dead foreign or
+    older holder: stop every teamai on that checkout, host and container,
+    then remove the lock file the warning names. (`lockState` in `src/update.ts`.)
 11. **A re-init of the same team keeps the member's choices** (excluded
     skills, tag subscriptions, recall and hint opt-outs, usage and co-author
     overrides, workflow and scoring settings, model aliases), so `init

@@ -16,6 +16,17 @@ import { acquireLock, releaseLock, sweepHeldLocksOnExit, listZombieLocks, remove
 let tmpDir: string;
 let lockPath: string;
 
+// This process's PID namespace as acquireLock writes it (c12 fork): a dead
+// holder there is reclaimed; an older release's lock, naming none, is held.
+const OUR_NS = ((): string => {
+  try {
+    return `${os.hostname()}/${fs.readlinkSync('/proc/self/ns/pid')}`;
+  } catch {
+    return os.hostname();
+  }
+})();
+const deadHere = (owner: string): string => JSON.stringify({ holder: { pid: 999999, ns: OUR_NS }, owner, startedAt: 'x' });
+
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-lock-'));
   lockPath = path.join(tmpDir, '.test-lock');
@@ -61,17 +72,23 @@ describe('acquireLock (real fs)', () => {
   });
 
   it('reclaims a stale lock left by a dead process (JSON payload)', async () => {
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' }));
+    fs.writeFileSync(lockPath, deadHere('dead'));
     expect(await acquireLock(lockPath)).toBe(true);
     expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
     await releaseLock(lockPath);
   });
 
-  it('reclaims a stale legacy plain-PID lock from an older teamai version', async () => {
+  // c12 fork: an older release names no PID namespace, so its pid may be the
+  // host's or a container's; it is held until removed by hand.
+  it('holds a legacy plain-PID lock from an older teamai version, even with a dead pid', async () => {
     fs.writeFileSync(lockPath, '999999');
-    expect(await acquireLock(lockPath)).toBe(true);
-    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
-    await releaseLock(lockPath);
+    expect(await acquireLock(lockPath)).toBe(false);
+    expect(fs.readFileSync(lockPath, 'utf-8')).toBe('999999');
+  });
+
+  it('holds a legacy JSON lock with a dead pid', async () => {
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, owner: 'old-release', startedAt: 'x' }));
+    expect(await acquireLock(lockPath)).toBe(false);
   });
 
   it('does not reclaim a lock whose contents name no owner (garbage) (#760)', async () => {
@@ -85,7 +102,7 @@ describe('acquireLock (real fs)', () => {
     // The reviewer's repro: a dead-PID lock already on disk, many processes race
     // to reclaim it at once. The reclaim is serialized behind a sentinel, so the
     // stale lock is taken over exactly once — never two winners.
-    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' }));
+    fs.writeFileSync(lockPath, deadHere('dead'));
     const results = await Promise.all(
       Array.from({ length: 32 }, () => acquireLock(lockPath)),
     );
@@ -133,7 +150,7 @@ describe('acquireLock never takes over a lock another live process may hold (#76
   it('under the reclaim sentinel, does not rename over a stale lock that vanished and was re-created', async () => {
     // The first pass sees a dead owner and takes the sentinel; by the second pass
     // the dead lock was cleared and another process re-created it.
-    const dead = JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' });
+    const dead = deadHere('dead');
     fs.writeFileSync(lockPath, dead);
     const readFile = vi.spyOn(fse, 'readFile')
       .mockImplementationOnce(async () => dead)
@@ -293,7 +310,7 @@ describe('acquireLock filesystem failures (#999)', () => {
   });
 
   it('rejects a reclaim-sentinel rename failure and preserves the stale lock', async () => {
-    const dead = JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' });
+    const dead = deadHere('dead');
     fs.writeFileSync(lockPath, dead);
     fs.writeFileSync(`${lockPath}.sentinel`, dead);
     const error = Object.assign(new Error('EPERM: cannot rename sentinel'), { code: 'EPERM' });
@@ -308,7 +325,7 @@ describe('acquireLock filesystem failures (#999)', () => {
   });
 
   it('still backs off when another reclaimer removes the stale sentinel first', async () => {
-    const dead = JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' });
+    const dead = deadHere('dead');
     fs.writeFileSync(lockPath, dead);
     fs.writeFileSync(`${lockPath}.sentinel`, dead);
     const rename = vi.spyOn(fse, 'rename').mockImplementationOnce(async () => {
@@ -324,7 +341,7 @@ describe('acquireLock filesystem failures (#999)', () => {
   });
 
   it('rejects a stale-lock replacement failure and releases its reclaim sentinel', async () => {
-    const dead = JSON.stringify({ pid: 999999, owner: 'dead', startedAt: 'x' });
+    const dead = deadHere('dead');
     fs.writeFileSync(lockPath, dead);
     const error = Object.assign(new Error('EPERM: cannot replace lock'), { code: 'EPERM' });
     const rename = vi.spyOn(fse, 'rename').mockRejectedValueOnce(error);
@@ -383,7 +400,7 @@ describe('acquireLock dry-run filesystem errors (#999)', () => {
 
   it.each([{ pid: process.pid, available: false }, { pid: 999999, available: true }])(
     'preserves a lock owned by pid $pid, including after release', async ({ pid, available }) => {
-      const payload = JSON.stringify({ pid, owner: 'other', startedAt: 'x' });
+      const payload = JSON.stringify({ holder: { pid, ns: OUR_NS }, owner: 'other', startedAt: 'x' });
       fs.writeFileSync(lockPath, payload);
       expect(await acquireLock(lockPath, { dryRun: true })).toBe(available);
       await releaseLock(lockPath);
@@ -465,11 +482,11 @@ describe('listZombieLocks / removeZombieLocks (#1027)', () => {
     const insideGit = path.join(tmpDir, '.git', 'config.lock');
     fs.mkdirSync(path.join(tmpDir, 'nested'), { recursive: true });
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
-    fs.writeFileSync(dead, JSON.stringify({ pid: 999999, owner: 'gone', startedAt: 'x' }));
+    fs.writeFileSync(dead, deadHere('gone'));
     fs.writeFileSync(live, JSON.stringify({ pid: process.pid, owner: 'me', startedAt: 'x' }));
     // The dashboard's raw-O_EXCL locks carry no pid: never provably stale (#760).
     fs.writeFileSync(ownerless, '');
-    fs.writeFileSync(insideGit, JSON.stringify({ pid: 999999, owner: 'gone', startedAt: 'x' }));
+    fs.writeFileSync(insideGit, deadHere('gone'));
 
     expect(await listZombieLocks([tmpDir])).toEqual([dead]);
   });
@@ -482,7 +499,7 @@ describe('listZombieLocks / removeZombieLocks (#1027)', () => {
     const dead = path.join(tmpDir, 'votes', 'alice.yaml.lock');
     const live = path.join(tmpDir, '.reports-lock');
     fs.mkdirSync(path.join(tmpDir, 'votes'), { recursive: true });
-    fs.writeFileSync(dead, JSON.stringify({ pid: 999999, owner: 'gone', startedAt: 'x' }));
+    fs.writeFileSync(dead, deadHere('gone'));
     fs.writeFileSync(live, JSON.stringify({ pid: process.pid, owner: 'me', startedAt: 'x' }));
 
     expect(await removeZombieLocks([tmpDir])).toEqual([dead]);

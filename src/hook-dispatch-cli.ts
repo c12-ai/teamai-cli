@@ -524,7 +524,7 @@ export async function hookDispatchCli(
 
     // Parent: kick off background handlers in a detached process first so they
     // start working while we run the inline (foreground) pass. In project-only
-    // mode a session's detached pull starts after the foreground pass instead
+    // mode a Claude session's detached pull starts after the foreground pass instead
     // (c12 fork): it must not finish a delivery between Claude's launch scan and
     // the prepare-session check, which would then see a ready checkout and stay silent.
     let settling: Promise<void> | undefined;
@@ -543,7 +543,7 @@ export async function hookDispatchCli(
       else delete stdin[LAUNCH_PAYLOAD_KEY];
       await spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
     };
-    const backgroundAfter = event === 'session-start' && localConfig !== null && localConfig !== undefined && isProjectOnly(localConfig);
+    const backgroundAfter = event === 'session-start' && tool === 'claude' && localConfig !== null && localConfig !== undefined && isProjectOnly(localConfig);
     if (dispatcher.hasBackground(event, matcher) && !backgroundAfter) settling = startBackground();
 
     const output = await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');

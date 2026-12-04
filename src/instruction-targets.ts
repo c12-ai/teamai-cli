@@ -9,7 +9,7 @@ import { hookAdapterDir, installOf, locate, ownOf, writable, type FilePlace, typ
 import {
   opencodeContextReference, opencodeV1ClaudeFile, readOpencodeInstructionList, reconcileOpencodeInstructions,
 } from './resources/opencode-config.js';
-import { gitUntracked } from './git-exclude.js';
+import { gitTracks, gitUntracked } from './git-exclude.js';
 import { TEAMAI_CONTEXT_RULE_NAME } from './builtin-rules.js';
 import {
   isAgentExcluded,
@@ -305,12 +305,18 @@ export async function committedSessionHookReadiness(
   const read = file === undefined ? undefined : await readJsonObject(file);
   const hooks = read?.kind === 'ok' ? read.value.hooks : undefined;
   const groups = typeof hooks === 'object' && hooks !== null ? (hooks as { SessionStart?: unknown }).SessionStart : undefined;
-  const dispatch = new RegExp(`\\bhook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`);
-  const ready = Array.isArray(groups) && groups.some((group: unknown) => {
+  // A teamai launcher run as a command (c12 fork): not text an `echo` prints.
+  const dispatch = new RegExp(`(?:^|[\\s;&|(/"'])teamai["']?\\s+hook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`);
+  const printed = /^\s*(?:echo|printf|true|:)(?:\s|$)/;
+  const runs = Array.isArray(groups) && groups.some((group: unknown) => {
     const entries = typeof group === 'object' && group !== null ? (group as { hooks?: unknown }).hooks : undefined;
-    return Array.isArray(entries) && entries.some((entry: unknown) =>
-      dispatch.test(typeof entry === 'object' && entry !== null ? String((entry as { command?: unknown }).command ?? '') : ''));
+    return Array.isArray(entries) && entries.some((entry: unknown) => {
+      const command = typeof entry === 'object' && entry !== null ? String((entry as { command?: unknown }).command ?? '') : '';
+      return dispatch.test(command) && !printed.test(command);
+    });
   });
+  // Committed: the project's own file, which every checkout of it has (an untracked one is one member's).
+  const ready = runs && file !== undefined && (await gitTracks(file)).kind === 'tracked';
   return {
     ready,
     fix: `${file ?? `${tool}'s project hooks file`} registers no teamai SessionStart hook for ${tool}, so ${tool} sessions get no team `

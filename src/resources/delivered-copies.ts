@@ -182,6 +182,9 @@ export async function holdsTeamVersion(previous: DeliveredHashes | undefined, it
     const stat = await fse.lstat(file).catch(() => null);
     if (!stat?.isFile() || await fileHash(file) !== hash) return false;
   }
+  // CONTRIBUTORS is not recorded, but pull copies it: compare it too.
+  const contributors = path.join(item.sourcePath, CONTRIBUTORS_FILE);
+  if (await fse.pathExists(contributors) && await fileHash(contributors) !== await fileHash(path.join(dest, CONTRIBUTORS_FILE))) return false;
   return true;
 }
 
@@ -645,8 +648,11 @@ export async function removeDeliveredSkillFiles(
     }
   }
   for (const file of teamais) await fse.remove(file);
-  for (const file of members) {
-    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}${describeMembersDirLeft(file, `${teamRelPath}/${path.relative(dir, file).split(path.sep).join('/')}`, 'pull')}`);
+  // One line per copy: a member's own .git can hold thousands of files.
+  if (members.length === 1) {
+    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}${describeMembersDirLeft(members[0], `${teamRelPath}/${path.relative(dir, members[0]).split(path.sep).join('/')}`, 'pull')}`);
+  } else if (members.length > 1) {
+    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}Kept ${members.length} files in ${dir} that are not teamai's (first: ${path.relative(dir, members[0])}), so pull left them and the folder.`);
   }
   const { pruneEmptyDirs } = await import('../utils/fs.js');
   await pruneEmptyDirs(dir);

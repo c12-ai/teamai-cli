@@ -310,6 +310,8 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     const memberFiles = {
       '.codex/skills/alpha/notes.md': 'member notes\n',
       '.codex/skills/alpha/ref/deep/mine.md': 'member nested\n',
+      // Under a name directory comparisons skip (Codex review of PR 20).
+      '.codex/skills/alpha/node_modules/local-notes.txt': 'member under an ignored name\n',
       '.claude/skills/gamma/mine.md': 'member gamma\n',
     };
     for (const [file, content] of Object.entries(memberFiles)) writeFile(project, file, content);
@@ -339,7 +341,7 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     expect(fs.existsSync(path.join(project, '.codex/skills/beta'))).toBe(false);
     expect(output).toMatch(/Removed \S*\.codex\/skills\/beta: the team version is in \S*\.agents\/skills\/beta now \(local edits discarded\)/);
     expect(output).toMatch(/Removed \S*\.claude\/skills\/gamma: no longer in the team repo \(local edits discarded\)/);
-    expect(output).toMatch(/Kept \S*\.codex\/skills\/alpha\/notes\.md: it is not teamai's/);
+    expect(output).toMatch(/Kept 3 files in \S*\.codex\/skills\/alpha that are not teamai's/);
     expect(read(project, '.agents/skills/beta/SKILL.md')).toMatch(/Team beta\./);
   }, 240_000);
 
@@ -369,8 +371,20 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     const repaired = await prepare();
     expect(repaired.code, repaired.output).toBe(0);
     expect(fs.existsSync(path.join(worktree, '.claude/rules/team-rule.md'))).toBe(true);
+    // A delivered rule gone from disk and from the record is still expected (Codex review of PR 20).
+    const stateFile = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'state.json')).find((file) => fs.existsSync(file) && read(path.dirname(file), 'state.json').includes(worktree))!;
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const ruleFile = path.join(worktree, '.claude/rules/team-rule.md');
+    for (const record of Object.values(state.lastPullByWorkspace) as Array<{ delivered?: Record<string, string> }>) delete record.delivered?.[ruleFile];
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    fs.rmSync(ruleFile);
+    const unrecorded = await prepare();
+    expect(unrecorded.code, unrecorded.output).toBe(0);
+    expect(fs.existsSync(ruleFile)).toBe(true);
     // Codex without its committed SessionStart hook is not ready, and the reason says so.
     writeFile(worktree, '.codex/hooks.json', '{"hooks":{}}\n');
+    git(['add', '-A'], worktree);
+    git(['commit', '-q', '-m', 'drop codex hook'], worktree);
     const noHook = await prepare(['--deadline', '30']);
     expect(noHook.code, noHook.output).toBe(3);
     expect(noHook.output).toMatch(/not ready: Codex has no committed teamai SessionStart hook/);

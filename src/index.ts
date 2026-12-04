@@ -227,6 +227,8 @@ program
   .action(async (cmdOpts) => {
     const globalOpts = program.opts() as GlobalOptions;
     if (cmdOpts.prepareCheckout) {
+      // It writes the checkout by design; a preview would have to be a separate read-only path.
+      if (globalOpts.dryRun) program.error('--prepare-checkout has no --dry-run preview: it writes the checkout. Run it without --dry-run.', { exitCode: 1 });
       setSilent(true);
       const { prepareCheckoutChecked } = await import('./prepare-checkout.js');
       const seconds = cmdOpts.deadline === undefined ? undefined : Number(cmdOpts.deadline);
@@ -1263,7 +1265,11 @@ program
     // the 4.5s foreground handler budget, so it never truncates legitimate work.
     // The detached `--bg-only` child is unref'd and not awaited by the host, so
     // it is exempt and keeps its full budget to finish real syncs/downloads.
-    const HOOK_HARD_EXIT_MS = 7_000;
+    // Claude's session start in project-only mode may prepare a new checkout
+    // (prepare-session, c12 fork): Claude has no 10 s cap, and its entries
+    // carry no timeout, so the net sits above that handler's own budget.
+    const { projectOnlyRequested } = await import('./types.js');
+    const HOOK_HARD_EXIT_MS = tool === 'claude' && event === 'session-start' && projectOnlyRequested() ? 45_000 : 7_000;
     // Git (`--tool git`) has no hook timeout to stay under, and a cut here
     // would stop the inline delivery mid-write; its handler bounds itself.
     let hardExit: NodeJS.Timeout | undefined;
