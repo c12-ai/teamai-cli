@@ -144,6 +144,8 @@ export function mergeHookOutputs(outputs: string[]): string | null {
         hookSpecificOutput: {
           ...specificOutputs[0],
           additionalContext: contexts.join('\n'),
+          // Any handler asking Claude to rescan its skills is kept (c12 fork), wherever it sits.
+          ...(specificOutputs.some((value) => value.reloadSkills === true) ? { reloadSkills: true } : {}),
         },
       });
     }

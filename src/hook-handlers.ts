@@ -1090,6 +1090,89 @@ const teamRulesHandler: HookHandler = {
   },
 };
 
+/** How long a Claude session start may prepare its checkout before it answers anyway (c12 fork). */
+const SESSION_PREPARE_MS = 20_000;
+/** The handler's own budget: above SESSION_PREPARE_MS, below Claude Code's 60 s hook timeout. */
+const SESSION_PREPARE_TIMEOUT_MS = 30_000;
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'login']);
+
+/**
+ * When the agent client that started this hook started, in ms since the
+ * epoch: the first ancestor of this process that is not a shell (the hook
+ * command runs through `bash -lc`). Null when `ps` cannot say.
+ */
+async function clientStartMs(): Promise<number | null> {
+  const { execFile } = await import('node:child_process');
+  const ps = (pid: number): Promise<{ ppid: number; comm: string; start: number } | null> => new Promise((resolve) => {
+    execFile('ps', ['-o', 'ppid=,lstart=,comm=', '-p', String(pid)], { env: { ...process.env, LC_ALL: 'C' }, timeout: 2_000 }, (error, stdout) => {
+      const match = error ? null : /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+?)\s*$/.exec(stdout);
+      if (!match) return resolve(null);
+      const start = Date.parse(match[2]);
+      resolve(Number.isNaN(start) ? null : { ppid: Number(match[1]), comm: path.basename(match[3]), start });
+    });
+  });
+  let pid = process.ppid;
+  for (let depth = 0; depth < 4 && pid > 1; depth++) {
+    const info = await ps(pid);
+    if (!info) return null;
+    if (!SHELLS.has(info.comm.replace(/^-/, ''))) return info.start;
+    pid = info.ppid;
+  }
+  return null;
+}
+
+/** Whether a team skill or rule this checkout's record lists changed after the client started, so its launch scan missed it. */
+async function teamFilesNewerThan(config: LocalConfig, since: number): Promise<boolean> {
+  const { deliveringCheckoutRecord } = await import('./pull.js');
+  const { stat } = await import('node:fs/promises');
+  for (const file of Object.keys((await deliveringCheckoutRecord(config))?.delivered ?? {})) {
+    const changed = await stat(file).then((st) => st.mtimeMs, () => 0);
+    // ps reports whole seconds: a file written in the client's first second counts as after it.
+    if (changed >= since) return true;
+  }
+  return false;
+}
+
+/**
+ * SessionStart for Claude in project-only mode (c12 fork): Claude reads its
+ * rules and skills before this hook runs, and no git hook prepared a new
+ * worktree. When the checkout is not ready, prepare it here (from the team
+ * clone as last fetched, bounded), then ask Claude to rescan its skills and
+ * hand it the unconditional team rules as context, so its first prompt has
+ * both. The same answer goes out when another writer delivered after Claude
+ * started. The signal comes from the state at entry and the client's start,
+ * never from a readiness check that ran after the delivery.
+ */
+const prepareSessionHandler: HookHandler = {
+  name: 'prepare-session',
+  async execute(stdin, tool, config) {
+    const { isProjectOnly } = await import('./types.js');
+    if (tool !== 'claude' || !config || !isProjectOnly(config) || stdin.source === 'resume') return null;
+    if (!await toolMayDeliver(stdin, tool, config)) return null;
+    const { checkoutReadiness } = await import('./prepare-checkout.js');
+    const readyAtEntry = (await checkoutReadiness(config)).ready;
+    if (readyAtEntry) {
+      const started = await clientStartMs();
+      if (started !== null && !await teamFilesNewerThan(config, started - 1_000)) return null;
+    } else {
+      const { pull } = await import('./pull.js');
+      const delivered = pull({ silent: true, inline: true, localOnly: true }).catch((e: unknown) => {
+        log.debug(`prepare-session: delivery failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+      // Past the budget the answer goes out with what is on disk; the process exits after it, ending the delivery.
+      await Promise.race([delivered, new Promise((resolve) => setTimeout(resolve, SESSION_PREPARE_MS).unref())]);
+    }
+    const { loadTeamConfig } = await import('./config.js');
+    const teamConfig = await loadTeamConfig(config.repo.localPath);
+    const { unconditionalTeamRulesContext } = await import('./resources/rules.js');
+    const rules = teamConfig ? await unconditionalTeamRulesContext(teamConfig, config) : null;
+    const notice = 'TeamAI delivered the team skills and rules into this checkout as this session started.';
+    return JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'SessionStart', reloadSkills: true, additionalContext: rules ? `${notice}\n\n${rules}` : notice },
+    });
+  },
+};
+
 /** SessionStart: Cursor's user-scope rules for a workspace its rules walk does not reach (#1197). */
 const cursorUserRulesHandler: HookHandler = {
   name: 'cursor-user-rules',
@@ -1269,6 +1352,7 @@ export function buildHandlerRegistry(): HandlerRegistration[] {
     { event: 'session-start', matcher: '*', handler: pullHandler, timeoutMs: PULL_TIMEOUT_MS, background: true },
     { event: 'session-start', matcher: '*', handler: sessionCaptureHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, background: true, requiresConfig: true },
     { event: 'session-start', matcher: '*', handler: dashboardReportHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true },
+    { event: 'session-start', matcher: '*', handler: prepareSessionHandler, timeoutMs: SESSION_PREPARE_TIMEOUT_MS, requiresConfig: true },
     { event: 'session-start', matcher: '*', handler: teamRulesHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true },
     { event: 'session-start', matcher: '*', handler: cursorUserRulesHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true, yieldsToContextLimit: true },
     { event: 'session-start', matcher: '*', handler: mrHintHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, gitOnly: true, requiresConfig: true },
