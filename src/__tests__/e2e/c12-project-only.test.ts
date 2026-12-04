@@ -272,6 +272,15 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     }
     const skillStatus = (): string => git(['status', '--porcelain'], project).split('\n').filter((line) => line.includes('/skills/')).join('\n');
     expect(skillStatus()).toBe(before.split('\n').filter((line) => line.includes('/skills/')).join('\n'));
+    // No churn (c12 fork): two more full syncs write nothing; a deleted file comes back.
+    const stamps = (): string[] => ['.agents/skills/shared-skill/SKILL.md', '.claude/skills/shared-skill/SKILL.md', '.agents/skills/teamai/SKILL.md']
+      .map((file) => { const st = fs.statSync(path.join(project, file)); return `${file} ${st.ino} ${st.mtimeMs}`; });
+    const stamped = stamps();
+    for (let i = 0; i < 2; i++) expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    expect(stamps()).toEqual(stamped);
+    fs.rmSync(path.join(project, '.agents/skills/shared-skill/SKILL.md'));
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    expect(read(project, '.agents/skills/shared-skill/SKILL.md')).toMatch(/Shared\./);
     // Nothing in HOME: no ~/.gemini, no ~/.agents.
     expect(fs.existsSync(path.join(home, '.gemini'))).toBe(false);
     expect(hashes(home)).toEqual(expect.objectContaining(homeAgents));

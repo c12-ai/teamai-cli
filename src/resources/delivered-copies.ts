@@ -171,6 +171,21 @@ async function nextHashes(previous: DeliveredHashes, item: ResourceItem, target:
 }
 
 /**
+ * Whether the skill directory `dest` already holds the team version of `item`
+ * as pull writes it: every team file a regular file with those bytes, and no
+ * recorded file the team dropped. Pull then writes nothing there, so an
+ * unchanged copy keeps its inode and mtime (c12 fork). Read-only.
+ */
+export async function holdsTeamVersion(previous: DeliveredHashes | undefined, item: ResourceItem, dest: string): Promise<boolean> {
+  for (const [file, hash] of await nextHashes(previous ?? {}, item, { tool: '', dest })) {
+    if (hash === null) return false;
+    const stat = await fse.lstat(file).catch(() => null);
+    if (!stat?.isFile() || await fileHash(file) !== hash) return false;
+  }
+  return true;
+}
+
+/**
  * Whether the skill directory `dest` is still exactly what pull last wrote
  * there: every recorded file unchanged, and no other file but CONTRIBUTORS.
  * Such a copy is never an edit, whatever the team changed since. Read-only.

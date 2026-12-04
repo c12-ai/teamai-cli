@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { pathExists, remove } from './utils/fs.js';
+import { fileContentEqual, pathExists, remove } from './utils/fs.js';
 import { log } from './utils/logger.js';
 import { warnOnce } from './utils/warn-once.js';
 import type { TeamaiConfig, LocalConfig } from './types.js';
@@ -603,7 +603,10 @@ export async function deployBuiltinSkills(
         // references it points at stay together, a working old skill rather
         // than an old skill whose references are gone.
         await fse.ensureDir(destDir);
-        await fse.copy(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'), { overwrite: true });
+        // An identical stub is left as it is (c12 fork): no rewrite on every pull.
+        if (!await fileContentEqual(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'))) {
+          await fse.copy(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'), { overwrite: true });
+        }
         // Releases before the discovery stub deployed this same directory with a
         // references/ tree beside SKILL.md, ~39 KB of pre-stub instructions the
         // new SKILL.md no longer points at. The files those releases wrote go —
