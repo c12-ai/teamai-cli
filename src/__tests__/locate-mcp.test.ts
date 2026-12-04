@@ -371,6 +371,20 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     source: 'Issue #1221 Matrix: internal MCP unknown; no teamai MCP channel for JoyCode, Hermes, OpenClaw or dsh',
   },
   {
+    tool: 'agy', scope: 'user',
+    channel: 'none',
+    existingDirs: [],
+    installed: { probe: '~/.gemini', met: false },
+    source: 'c12 fork: Antigravity gets skills only; upstream #1548 MCP plugin not backported',
+  },
+  {
+    tool: 'agy', scope: 'project',
+    channel: 'none',
+    existingDirs: [],
+    installed: { probe: '<root>/.agents', met: false },
+    source: 'c12 fork: Antigravity gets skills only; upstream #1548 MCP plugin not backported',
+  },
+  {
     tool: 'tclaude', scope: 'user',
     writes: [{ at: '~/.tclaude/.claude.json', key: ['mcpServers'] }],
     existingDirs: ['~/.tclaude'],

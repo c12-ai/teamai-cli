@@ -1109,6 +1109,34 @@ export const TOOLS = {
       agentHooks: { cell: '✓t', note: '#1224 writes them to settings.json; not rerun' },
     },
   },
+  // Antigravity (agy 1.4.8/1.4.10, Antigravity 2.0 and IDE per upstream #1548).
+  // Skills only in the c12 fork: no `installedBy: 'home'`, so a project's
+  // `.agents` root, not ~/.gemini/config, says it is installed, which a
+  // project-only HOME never has. Codex shares the `.agents/skills` copy.
+  agy: {
+    home: { dir: '.gemini/config' },
+    // No skill-load hook here: stats are off with the hooks.
+    skillLoad: 'unknown',
+    skills: {
+      user: [{ base: 'home', path: '.gemini/config/skills', evidence: 'verified' }, { base: 'home', path: '.agents/skills', evidence: 'verified' }],
+      project: [{ base: 'project', path: '.agents/skills', when: 'workspaceUnder', evidence: 'verified' }],
+    },
+    rules: NONE,
+    blocks: NONE,
+    agents: NONE,
+    mcp: NONE,
+    hooks: { user: 'none', self: 'none' },
+    sessions: 'none',
+    features: {
+      env: '?',
+      workflows: '?',
+      recall: '?',
+      stats: '?',
+      aiBackend: '?',
+      votesJudge: '?',
+      agentHooks: '?',
+    },
+  },
 } as const satisfies Record<ToolId, ToolDescriptor>;
 
 export function isToolId(value: string): value is ToolId {
