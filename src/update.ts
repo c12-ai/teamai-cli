@@ -479,6 +479,35 @@ export async function acquireLock(
 }
 
 /**
+ * Remove the lock at `resolved` when it names `pid` in this PID namespace and
+ * that process is gone (c12 fork): the lock of a preparation that was killed
+ * (SIGKILL runs no exit sweep), which a waiter in another namespace would
+ * hold forever. Done under the reclaim sentinel, so no reclaimer can replace
+ * the lock between the check and the removal: a successor's lock is never
+ * removed, and a reclaim in progress leaves this to that reclaimer.
+ */
+export async function releaseDeadHolderLock(resolved: string, pid: number): Promise<boolean> {
+  const owner = randomUUID();
+  const sentinel = `${resolved}.sentinel`;
+  try {
+    if (!(await acquireReclaimSentinel(sentinel, owner))) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const content = await fse.readFile(resolved, 'utf-8').catch(() => null);
+    const parsed = content === null ? null : parseLockContent(content);
+    if (parsed?.pid !== pid || parsed.ns !== pidNamespace() || (await lockState(resolved)) !== 'stale') return false;
+    await fse.remove(resolved);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await removeIfOwner(sentinel, owner);
+  }
+}
+
+/**
  * Release a lock — but only one this process actually acquired. If we hold no
  * owner token for this path we return without touching the file (owner-verified
  * release: never delete a lock we did not take). If we do, we delete only when the

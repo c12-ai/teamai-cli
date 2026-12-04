@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { acquireLock, releaseLock, sweepHeldLocksOnExit, listZombieLocks, removeZombieLocks } from '../update.js';
+import { acquireLock, releaseDeadHolderLock, releaseLock, sweepHeldLocksOnExit, listZombieLocks, removeZombieLocks } from '../update.js';
 
 // ─── Real-filesystem tests for the atomic lock (issue #374 P0) ──────────────
 //
@@ -543,6 +543,52 @@ describe('acquireLock across PID namespaces (c12 fork)', () => {
     fs.writeFileSync(lockPath, JSON.stringify({ holder: { pid: DEAD_PID, ns }, owner: 'crashed', startedAt: 'x' }));
     expect(await acquireLock(lockPath)).toBe(true);
     expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).holder.pid).toBe(process.pid);
+    await releaseLock(lockPath);
+  });
+});
+
+// c12 fork: a stopped preparation's supervisor or watcher releases the lock
+// of the child it killed, under the reclaim sentinel (Codex review of PR 20).
+describe('releaseDeadHolderLock', () => {
+  const lockOf = (pid: number, ns: string, owner: string): string => JSON.stringify({ holder: { pid, ns }, owner, startedAt: 'x' });
+
+  it('removes the lock of the dead process it names, in this namespace', async () => {
+    fs.writeFileSync(lockPath, lockOf(999999, OUR_NS, 'killed'));
+    expect(await releaseDeadHolderLock(lockPath, 999999)).toBe(true);
+    expect(fs.existsSync(lockPath)).toBe(false);
+    expect(fs.existsSync(`${lockPath}.sentinel`)).toBe(false);
+  });
+
+  it.each([
+    ['another pid', lockOf(999998, OUR_NS, 'other')],
+    ['a live holder', lockOf(process.pid, OUR_NS, 'live')],
+    ['another namespace', lockOf(999999, 'other-host/pid:[1]', 'container')],
+    ['an older release', JSON.stringify({ pid: 999999, owner: 'old', startedAt: 'x' })],
+  ])('leaves %s alone', async (_name, content) => {
+    fs.writeFileSync(lockPath, content);
+    expect(await releaseDeadHolderLock(lockPath, process.pid === 999999 ? 1 : 999999)).toBe(false);
+    expect(fs.readFileSync(lockPath, 'utf-8')).toBe(content);
+  });
+
+  it('leaves the lock to a reclaim in progress: a live sentinel means another process is taking it over', async () => {
+    fs.writeFileSync(lockPath, lockOf(999999, OUR_NS, 'killed'));
+    fs.writeFileSync(`${lockPath}.sentinel`, lockOf(process.pid, OUR_NS, 'reclaimer'));
+    expect(await releaseDeadHolderLock(lockPath, 999999)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8')).owner).toBe('killed');
+    expect(JSON.parse(fs.readFileSync(`${lockPath}.sentinel`, 'utf-8')).owner).toBe('reclaimer');
+  });
+
+  it('never removes a successor that reclaimed the lock first, and a later acquirer stays out', async () => {
+    fs.writeFileSync(lockPath, lockOf(999999, OUR_NS, 'killed'));
+    expect(await acquireLock(lockPath)).toBe(true); // B reclaims the stale lock
+    const successor = fs.readFileSync(lockPath, 'utf-8');
+    expect(await releaseDeadHolderLock(lockPath, 999999)).toBe(false);
+    expect(fs.readFileSync(lockPath, 'utf-8')).toBe(successor);
+    // C, another process here, finds B's lock held.
+    const { execFileSync } = await import('node:child_process');
+    const probe = `const fs=require('fs');try{fs.linkSync(process.argv[1],process.argv[2]);console.log('acquired')}catch{console.log('busy')}`;
+    fs.writeFileSync(path.join(tmpDir, 'c-payload'), 'c');
+    expect(execFileSync(process.execPath, ['-e', probe, path.join(tmpDir, 'c-payload'), lockPath], { encoding: 'utf8' }).trim()).toBe('busy');
     await releaseLock(lockPath);
   });
 });

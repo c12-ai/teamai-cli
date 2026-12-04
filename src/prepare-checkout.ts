@@ -191,6 +191,7 @@ const lock: { path?: string; holder?: string | null } = {};
 function noteHolder(): void {
   lock.holder = lockHolderNow();
   process.send?.({ holder: lock.holder, lockPath: lock.path });
+  if (lock.path !== undefined) watcherInput?.write(`${lock.path}\n`);
 }
 
 /** The partition lock's holder, read now; null when it is this process (by pid and PID namespace) or unreadable. */
@@ -223,10 +224,20 @@ function endGroup(pid: number): void {
   }
 }
 
+/** The child's descriptor for its supervisor's lifetime: a socket only the supervisor holds the other end of. */
+const LIFETIME_FD = 4;
+/** Set in the watcher of a preparation (`watchPreparation`): its child's pid. */
+export const WATCH_ENV = 'TEAMAI_PREPARE_WATCH';
+
+/** The watcher's stdin, where the child names the partition lock it will take. */
+let watcherInput: import('node:stream').Writable | undefined;
+
 /**
  * In the child: end its own group when the supervising parent goes (killed by
  * its caller's own bound), so no preparation outlives the command that asked
- * for it. Its channel does not keep the child alive.
+ * for it. Its channel does not keep the child alive. The child's own event
+ * loop can be blocked (a synchronous git probe), so a watcher in a group of
+ * its own does it too, and also releases the lock the child held.
  */
 export function followSupervisor(): void {
   process.channel?.unref();
@@ -234,48 +245,65 @@ export function followSupervisor(): void {
     if (process.platform === 'win32') process.exit(NOT_READY_EXIT_CODE);
     endGroup(process.pid);
   });
-  // The child's own event loop can be blocked (a synchronous git probe), so
-  // a small process in its group watches the supervisor too.
-  if (process.platform !== 'win32') {
-    spawn(process.execPath, ['-e', SUPERVISOR_WATCH, String(process.ppid), String(process.pid)], { stdio: 'ignore' }).unref();
-  }
+  if (process.platform === 'win32') return;
+  const watcher = spawn(process.execPath, [...process.execArgv, process.argv[1]], {
+    detached: true,
+    stdio: ['pipe', 'ignore', 'ignore', LIFETIME_FD],
+    env: { ...process.env, [WATCH_ENV]: String(process.pid) },
+  });
+  watcher.unref();
+  (watcher.stdin as (import('node:stream').Writable & { unref?: () => void }) | null)?.unref?.();
+  watcherInput = watcher.stdin ?? undefined;
 }
 
-/** Run as `node -e` with the supervisor's and the child's pid: ends the child's group once the supervisor is gone, and itself once the child is. */
-const SUPERVISOR_WATCH = `
-const [supervisor, child] = process.argv.slice(1).map(Number);
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-setInterval(() => {
-  if (!alive(child)) process.exit(0);
-  if (!alive(supervisor)) { try { process.kill(-child, 'SIGKILL'); } catch {} process.exit(0); }
-}, 200);
-`;
-
 /**
- * Release the partition lock the killed child held, and only that lock: it
- * names the child's pid in this PID namespace. Taken aside first, so a lock
- * another process re-created meanwhile is put back. Its exit sweep cannot run
- * after SIGKILL, and a waiter in another namespace (host or container) would
- * hold a lock left behind (#1027).
+ * The watcher of a preparation's child (`TEAMAI_PREPARE_WATCH=<pid>`). Its fd 3
+ * is the child's end of a socket only the supervisor holds the other end of:
+ * the kernel closes it when the supervisor dies, reaped or not. Then it ends
+ * the child's group and releases the partition lock the child named on its
+ * stdin. Its stdin closing first means the child ended: nothing to do.
  */
-function releaseLockOf(lockPath: string | undefined, pid: number | undefined): void {
-  if (lockPath === undefined || pid === undefined) return;
+export async function watchPreparation(childPid: number): Promise<void> {
+  const net = await import('node:net');
+  let lockPath: string | undefined;
+  let ending = false;
+  await new Promise<void>((resolve) => {
+    let pending = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk: string) => {
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) if (line) lockPath = line;
+    });
+    process.stdin.on('end', () => { if (!ending) resolve(); });
+    process.stdin.on('error', () => undefined);
+    const supervisor = new net.Socket({ fd: 3, readable: true, writable: false });
+    supervisor.on('data', () => undefined);
+    supervisor.on('error', () => undefined);
+    supervisor.on('close', () => {
+      if (ending) return;
+      ending = true;
+      endGroup(childPid);
+      void (async () => {
+        // The orphaned child is reaped by init; its lock reads stale once it is gone.
+        const until = Date.now() + 5_000;
+        while (Date.now() < until && processAlive(childPid)) await new Promise((done) => setTimeout(done, 100));
+        if (lockPath !== undefined) {
+          const { releaseDeadHolderLock } = await import('./update.js');
+          await releaseDeadHolderLock(lockPath, childPid);
+        }
+        resolve();
+      })();
+    });
+  });
+}
+
+function processAlive(pid: number): boolean {
   try {
-    const content = fs.readFileSync(lockPath, 'utf-8');
-    const parsed = JSON.parse(content) as { holder?: { pid?: number; ns?: string } };
-    if (parsed.holder?.pid !== pid || parsed.holder.ns !== pidNamespace()) return;
-    const aside = `${lockPath}.released-${pid}`;
-    fs.renameSync(lockPath, aside);
-    if (fs.readFileSync(aside, 'utf-8') !== content) {
-      try {
-        fs.linkSync(aside, lockPath);
-      } catch {
-        // Another lock was created meanwhile: it stays.
-      }
-    }
-    fs.rmSync(aside, { force: true });
-  } catch {
-    // Gone already, or not readable: nothing of the child's to release.
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
@@ -293,7 +321,8 @@ export function superviseCheckoutPreparation(deadlineMs: number, cwd: string): P
       cwd,
       detached: true,
       windowsHide: true,
-      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+      // fd 4: the child's watcher learns from it that this process is gone (`watchPreparation`).
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc', 'pipe'],
       env: { ...process.env, [CHILD_ENV]: '1' },
     });
     let holder: string | null = null;
@@ -311,8 +340,11 @@ export function superviseCheckoutPreparation(deadlineMs: number, cwd: string): P
       if (child.pid !== undefined) endGroup(child.pid);
       process.stderr.write(`teamai: ${cwd} is not ready: ${reason}\n`);
       // Once the child is gone (a SIGKILL cannot be caught), its lock is released here.
-      void Promise.race([exited, new Promise((done) => setTimeout(done, 2_000))]).then(() => {
-        releaseLockOf(lockPath, child.pid);
+      void Promise.race([exited, new Promise((done) => setTimeout(done, 2_000))]).then(async () => {
+        if (lockPath !== undefined && child.pid !== undefined) {
+          const { releaseDeadHolderLock } = await import('./update.js');
+          await releaseDeadHolderLock(lockPath, child.pid);
+        }
         resolve(NOT_READY_EXIT_CODE);
       });
     };

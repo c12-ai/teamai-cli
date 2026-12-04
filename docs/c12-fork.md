@@ -83,9 +83,12 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      only supervises a child that prepares (migration included) in a process
      group of its own, and ends that group, git children included, when the
      deadline passes or it is signalled, then releases the partition lock
-     the killed child held (only a lock naming that child); the child's
-     group ends when the supervisor goes, watched by a small process in that
-     group, since the child itself can be blocked in a synchronous git call. Exit 0 when
+     the killed child held (`releaseDeadHolderLock`: under the reclaim
+     sentinel, only a lock naming that dead child). If the supervisor itself
+     dies, a watcher (the CLI with `TEAMAI_PREPARE_WATCH`, in a group of its
+     own) learns it from a socket the kernel closes on the supervisor's
+     death, reaped or not, ends the child's group and releases the same lock;
+     the child can be blocked in a synchronous git call meanwhile. Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not

@@ -99,6 +99,36 @@ function runCLI(args: string[], projectOnly: boolean): Promise<{ code: number | 
   });
 }
 
+/**
+ * Start the CLI under a parent that never reaps it (python's Popen without
+ * wait), as a caller that drains its output may: once killed, the CLI stays a
+ * zombie. Resolves with the CLI's pid and a way to end the parent.
+ */
+function startUnreaped(args: string[]): Promise<{ pid: number; stop: () => void }> {
+  const parent = spawn('python3', ['-c', 'import subprocess,sys,time\np=subprocess.Popen(sys.argv[1:])\nprint(p.pid,flush=True)\ntime.sleep(120)', process.execPath, CLI, ...args], {
+    cwd: project, env: cliEnv(true), stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return new Promise((resolve, reject) => {
+    parent.stdout.once('data', (d: Buffer) => resolve({ pid: Number(d.toString().trim()), stop: () => parent.kill('SIGKILL') }));
+    parent.once('error', reject);
+  });
+}
+
+const liveOf = (pids: number[]): number[] => pids.filter((pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+const waitFor = async (check: () => boolean, ms: number): Promise<boolean> => {
+  const until = Date.now() + ms;
+  while (!check() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+  return check();
+};
+
 const INIT = ['init', TEAM_URL, '--provider', 'git', '--scope', 'project', '--role', 'dev', '--agent', 'claude,codex', '--force'];
 
 function gitHookInstalled(): boolean {
@@ -524,23 +554,17 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
       });
       expect(alive).toEqual([]);
 
-      // The supervisor killed while its child waits in a synchronous git probe: the group ends anyway.
+      // The supervisor killed, and left unreaped, while its child waits in a synchronous git probe: the group ends anyway.
       fs.rmSync(marks, { force: true });
-      const parent = spawn('node', [CLI, 'pull', '--prepare-checkout', '--deadline', '60'], { cwd: project, env: cliEnv(true), stdio: 'ignore' });
-      const until = Date.now() + 20_000;
-      while (!fs.existsSync(marks) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(fs.existsSync(marks)).toBe(true);
-      parent.kill('SIGKILL');
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
-      const orphans = fs.readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number).filter((pid) => {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch {
-          return false;
-        }
-      });
-      expect(orphans).toEqual([]);
+      const run = await startUnreaped(['pull', '--prepare-checkout', '--deadline', '60']);
+      try {
+        expect(await waitFor(() => fs.existsSync(marks), 20_000)).toBe(true);
+        process.kill(run.pid, 'SIGKILL');
+        const gits = () => fs.readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number);
+        expect(await waitFor(() => liveOf(gits()).length === 0, 1_500), String(liveOf(gits()))).toBe(true);
+      } finally {
+        run.stop();
+      }
     } finally {
       fs.rmSync(path.join(binDir, 'git'), { force: true });
     }
@@ -621,10 +645,19 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     try {
       const held = await runCLI(['pull', '--prepare-checkout', '--deadline', '4'], true);
       expect(held.code, held.output).toBe(3);
+      expect(fs.existsSync(lock)).toBe(false);
+      // The supervisor killed, unreaped, while its child holds the lock: the watcher ends the child and releases it.
+      const run = await startUnreaped(['pull', '--prepare-checkout', '--deadline', '60']);
+      try {
+        expect(await waitFor(() => fs.existsSync(lock), 20_000)).toBe(true);
+        process.kill(run.pid, 'SIGKILL');
+        expect(await waitFor(() => !fs.existsSync(lock), 6_000)).toBe(true);
+      } finally {
+        run.stop();
+      }
     } finally {
       fs.rmSync(path.join(binDir, 'git'), { force: true });
     }
-    expect(fs.existsSync(lock)).toBe(false);
   }, 300_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {

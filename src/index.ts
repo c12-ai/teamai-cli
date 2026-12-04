@@ -1817,7 +1817,12 @@ async function publishMaintenance(localConfig: LocalConfig, message: string, cha
  */
 export { program };
 
-if (!process.env.TEAMAI_COMMAND_TABLE_ONLY) {
+if (process.env.TEAMAI_PREPARE_WATCH) {
+  // The watcher of a `pull --prepare-checkout` child (c12 fork), no command.
+  const { watchPreparation } = await import('./prepare-checkout.js');
+  await watchPreparation(Number(process.env.TEAMAI_PREPARE_WATCH));
+  process.exit(0);
+} else if (!process.env.TEAMAI_COMMAND_TABLE_ONLY) {
   // Bundled runtimes first: a hook-spawned command may not inherit our PATH
   // (see bundled-runtime.ts) and pull shells out to git.
   ensureBundledRuntimeOnPath();
