@@ -843,7 +843,7 @@ async function buildGitHookChecks(localConfig: LocalConfig, stage: CheckStage): 
 export function projectOnlyGitHookNote(localConfig: LocalConfig): string | null {
   if (!localConfig.projectRoot || !isProjectOnly(localConfig)) return null;
   return 'No git hook in project-only mode: a new linked worktree is not seeded when git creates it. '
-    + 'Run `teamai pull` in it; a teamai session-start hook may seed it, if the agent has one configured and approved.';
+    + 'Run `teamai pull --prepare-checkout` in it before an agent starts (exit 3 names what is missing); a Claude session start also prepares it.';
 }
 
 /**

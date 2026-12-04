@@ -231,7 +231,7 @@ program
       const { prepareCheckoutChecked } = await import('./prepare-checkout.js');
       const seconds = cmdOpts.deadline === undefined ? undefined : Number(cmdOpts.deadline);
       if (seconds !== undefined && !(seconds > 0)) throw new Error(`--deadline must be a positive number of seconds, got ${cmdOpts.deadline}`);
-      process.exitCode = await prepareCheckoutChecked({ ...(seconds !== undefined ? { deadlineMs: seconds * 1000 } : {}) });
+      process.exitCode = await prepareCheckoutChecked(seconds !== undefined ? { deadlineMs: seconds * 1000 } : {});
       return;
     }
     if (cmdOpts.silent) setSilent(true);
