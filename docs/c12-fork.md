@@ -23,7 +23,11 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
    discarded)` (`removesEditedCopy` at each sweep). A file the member added
    beside a team skill's files stays: a skill copy is removed file by file,
    only the files teamai delivered (its record or the team history), then
-   only the folders left empty (`removeDeliveredSkillFiles`). Members' own
+   only the folders left empty (`removeDeliveredSkillFiles`). A skill the
+   team still has but no longer delivers to this member (an exclude, a role
+   change, an inactive namespace) keeps upstream's rule: a copy with an
+   edited file stays whole, with `Kept skill "<name>" …`, so the edit can be
+   pushed (#1020), as in earlier fork releases. Members' own
    entries must not share a name with a team one. (Drake's call, 2026-10-30:
    the team version always wins, so a team update reaches every member;
    upstream's stricter keep was the alternative.) (`keepsEditedCopy`,
@@ -63,13 +67,21 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      destination judged with the checkout's record, as delivery judges it),
      each rule and agent with its rendered bytes, every instruction file as
      pull's own plan would leave it, each of those files on the checkout's
-     record; the record at the clone's revision, naming every enabled tool;
-     Codex's SessionStart hook in its committed (tracked) hooks file, as a
-     command entry that fires on a new session. A team config it cannot read
+     record with the hash pull writes; one complete delivery per enabled
+     tool as pull's `teamDelivery` judges it, at the clone's revision (a
+     `skill exclude` or role change still waiting for its full sync is not
+     ready, so the delivery runs it); Codex's SessionStart hook in its
+     committed (tracked) hooks file, as a command entry that fires on a new
+     session, with a launcher line that is not commented out, and team
+     context for it to render. A team config it cannot read
      is not ready. Its offline git settings are undone when it ends (or when
      a Claude hook stops waiting for it), so the online refresh keeps the
      member's credential helpers. One deadline,
-     counted from command entry (`--deadline`, default 90 s). Exit 0 when
+     counted from command entry (`--deadline`, default 90 s): the command
+     only supervises a child that prepares (migration included) in a process
+     group of its own, and ends that group, git children included, when the
+     deadline passes or it is signalled; the child ends its group when the
+     supervisor goes. Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not

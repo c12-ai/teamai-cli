@@ -322,8 +322,10 @@ export async function committedSessionHookReadiness(
     const entries = (group as { hooks?: unknown }).hooks;
     return Array.isArray(entries) && entries.some((entry: unknown) => {
       if (typeof entry !== 'object' || entry === null || (entry as { type?: unknown }).type !== 'command') return false;
-      const command = String((entry as { command?: unknown }).command ?? '');
-      return dispatch.test(command) && !printed.test(command);
+      // Judged line by line, with a trailing comment cut off: a launcher commented out on its own line does not run.
+      return String((entry as { command?: unknown }).command ?? '').split(/\r?\n/)
+        .map((line) => line.replace(/(?:^|\s)#.*$/, ''))
+        .some((line) => dispatch.test(line) && !printed.test(line));
     });
   });
   // Committed: the project's own file, which every checkout of it has (an untracked one is one member's).

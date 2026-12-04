@@ -63,6 +63,7 @@ describe('channelReadiness codex-hooks in project-only mode (C12 fork)', () => {
   it.each([
     ['meta repo launcher', 'codex', './.tools/bin/teamai hook-dispatch session-start --tool codex'],
     ['nested repo launcher', 'codex', '[ -x ../.tools/bin/teamai ] && ../.tools/bin/teamai hook-dispatch session-start --tool codex || true'],
+    ['launcher on a later line', 'codex', 'set -e\n./.tools/bin/teamai hook-dispatch session-start --tool codex'],
     ['another codex-family id', 'codex-internal', './.tools/bin/teamai hook-dispatch session-start --tool codex-internal'],
   ])('ready with a committed SessionStart entry (%s), and leaves the file as it was', async (_name, tool, command) => {
     vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
@@ -83,6 +84,8 @@ describe('channelReadiness codex-hooks in project-only mode (C12 fork)', () => {
     ['an untracked hooks file', './.tools/bin/teamai hook-dispatch session-start --tool codex', false],
     ['a command that only prints the text', 'echo ./.tools/bin/teamai hook-dispatch session-start --tool codex', true],
     ['a commented-out command', '# ./.tools/bin/teamai hook-dispatch session-start --tool codex', true],
+    ['a launcher commented out on its own line', 'set -e\n# ./.tools/bin/teamai hook-dispatch session-start --tool codex\ntrue', true],
+    ['a launcher behind a trailing comment', 'true # ./.tools/bin/teamai hook-dispatch session-start --tool codex', true],
   ])('not ready with %s', async (_name, command, committed) => {
     vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
     await fse.outputJson(path.join(project, '.codex', 'hooks.json'), hooksFile(command));

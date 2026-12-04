@@ -452,6 +452,79 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     expect(read(project, '.agents/skills/alpha/my-note.md')).toBe('Mine.\n');
   }, 240_000);
 
+  it('prepares only a complete checkout: a pending exclude, a partial record and a commented-out Codex launcher; its deadline ends slow git children', async () => {
+    const seed = path.join(sandbox, `seed-r3-${path.basename(project)}`);
+    const r3Remote = path.join(sandbox, `team-r3-${path.basename(project)}.git`);
+    git(['clone', '-q', remote, seed], sandbox);
+    writeFile(seed, 'skills/alpha/SKILL.md', '---\nname: alpha\ndescription: d\n---\nTeam alpha.\n');
+    writeFile(seed, 'skills/alpha/reference.txt', 'Team reference.\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'alpha'], seed);
+    git(['clone', '-q', '--bare', seed, r3Remote], sandbox);
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', `url.${r3Remote}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${r3Remote}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'codex hook'], project);
+    expect((await runCLI([...INIT.slice(0, -2), 'claude,codex,agy', '--force'], true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    const prepare = (args: string[] = []) => runCLI(['pull', '--prepare-checkout', ...args], true);
+    const stateFile = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'state.json')).find((file) => fs.existsSync(file))!;
+    const records = (): Array<{ root?: string; delivered?: Record<string, string> }> => Object.values(JSON.parse(fs.readFileSync(stateFile, 'utf8')).lastPullByWorkspace);
+    const reference = path.join(project, '.agents/skills/alpha/reference.txt');
+
+    // One team file off the record, its bytes current: the record is repaired.
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    for (const record of Object.values(state.lastPullByWorkspace) as Array<{ delivered?: Record<string, string> }>) delete record.delivered?.[reference];
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    const partial = await prepare();
+    expect(partial.code, partial.output).toBe(0);
+    expect(records().some((record) => record.delivered?.[reference] !== undefined)).toBe(true);
+
+    // An exclude waits for its full sync: preparation runs it, the member's note stays.
+    writeFile(project, '.agents/skills/alpha/my-note.md', 'Mine.\n');
+    expect((await runCLI(['skill', 'exclude', 'add', 'alpha'], true)).code).toBe(0);
+    const excluded = await prepare();
+    expect(excluded.code, excluded.output).toBe(0);
+    expect(fs.existsSync(path.join(project, '.agents/skills/alpha/SKILL.md')), excluded.output).toBe(false);
+    expect(fs.existsSync(reference)).toBe(false);
+    expect(read(project, '.agents/skills/alpha/my-note.md')).toBe('Mine.\n');
+
+    // A launcher commented out on its own line of a multi-line command does not run.
+    writeFile(project, '.codex/hooks.json', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'set -e\n# teamai hook-dispatch session-start --tool codex\ntrue' }] }] } }));
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'disabled codex hook'], project);
+    const commented = await prepare(['--deadline', '30']);
+    expect(commented.code, commented.output).toBe(3);
+    expect(commented.output).toMatch(/Codex has no committed teamai SessionStart hook/);
+
+    // A git that hangs: the deadline holds, and no git child outlives the command.
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const marks = path.join(sandbox, `git-pids-${path.basename(project)}`);
+    fs.writeFileSync(path.join(binDir, 'git'), `#!/bin/sh\necho $$ >> "${marks}"\nsleep 30\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    try {
+      const started = Date.now();
+      const slow = await prepare(['--deadline', '2']);
+      expect(slow.code, slow.output).toBe(3);
+      expect(slow.output).toMatch(/not ready: deadline \(2s\)/);
+      expect(Date.now() - started).toBeLessThan(6_000);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const pids = fs.existsSync(marks) ? fs.readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
+      const alive = pids.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect(alive).toEqual([]);
+    } finally {
+      fs.rmSync(path.join(binDir, 'git'), { force: true });
+    }
+  }, 240_000);
+
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);
     expect(init.code, init.output).toBe(0);

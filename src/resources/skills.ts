@@ -260,7 +260,7 @@ export function skillTargetsFor(
     if (await removeDeliveredSkillFiles(previous, own, origin, `skills/${skillName}`, undefined, shared)) {
       log.debug(`Removed TeamAI skill ${skillName} from ${configuredSkillsPath}: Codex reads it from ${SHARED_AGENT_SKILLS_PATH}`);
     } else {
-      log.warn(`Codex skill conflict for ${skillName}: files you added stay in ${path.posix.join(configuredSkillsPath, skillName)}, so Codex may list ${skillName} twice until you move them.`);
+      log.warn(`Codex skill conflict for ${skillName}: keeping different copies in ${SHARED_AGENT_SKILLS_PATH} and ${configuredSkillsPath}; the files there that are not teamai's stay, so Codex may list ${skillName} twice until you move them.`);
     }
   };
   /** A skill the repository tracks is the repository's (c12 fork): no team copy there. */

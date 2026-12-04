@@ -34,6 +34,7 @@ import {
   type SkillRootsInput,
 } from '../usage-tracker.js';
 import { aggregateUsage, showStats } from '../stats.js';
+import { pidNamespace } from '../update.js';
 import { mergeStats } from '../team-push.js';
 import { calculateSkillHealth, scoreToStars, calculateTeamHealth } from '../skill-health.js';
 import { getRecommendations } from '../skill-recommend.js';
@@ -422,7 +423,7 @@ describe('usage file lock (#788)', () => {
   const event = (skill: string): UsageEvent => ({ skill, timestamp: '2026-01-01T00:00:00Z', tool: 'claude' });
   const skills = async () => (await readUsageEvents(userScope())).map((e) => e.skill);
   const writeLock = (pid: number) =>
-    fse.outputFile(`${usagePath()}.lock`, JSON.stringify({ pid, startedAt: '2026-01-01T00:00:00Z', owner: 'other' }));
+    fse.outputFile(`${usagePath()}.lock`, JSON.stringify({ holder: { pid, ns: pidNamespace() }, startedAt: '2026-01-01T00:00:00Z', owner: 'other' }));
 
   it('reclaims a lock whose owner is gone', async () => {
     await writeLock(spawnSync(process.execPath, ['-e', '']).pid ?? 0);

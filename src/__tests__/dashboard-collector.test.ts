@@ -21,6 +21,7 @@ import {
   GIT_AT_START_PAYLOAD_KEY,
 } from '../dashboard-collector.js';
 import { collectSession } from '../session-collector.js';
+import { pidNamespace } from '../update.js';
 import type { DashboardEvent } from '../types.js';
 import * as pidMonitor from '../pid-monitor.js';
 import { _resetState as resetLogger, _setLogFilePath } from '../utils/logger.js';
@@ -2322,7 +2323,7 @@ describe('events file lock (#804)', () => {
     await ensureEventsDir();
     await fs.promises.writeFile(
       `${eventsPath()}.lock`,
-      JSON.stringify({ pid, startedAt: '2026-01-01T00:00:00Z', owner: 'other' }),
+      JSON.stringify({ holder: { pid, ns: pidNamespace() }, startedAt: '2026-01-01T00:00:00Z', owner: 'other' }),
       'utf-8',
     );
   };

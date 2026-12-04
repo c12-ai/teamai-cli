@@ -8,6 +8,7 @@
  * helper), repairs what is missing with a forced local sync, then checks the
  * checkout against what the team delivers now.
  */
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import fse from 'fs-extra';
@@ -25,22 +26,22 @@ const notReady = (reason: string): Readiness => ({ ready: false, reason });
  * Whether the checkout of `config` holds what the team delivers now, and its
  * record says so: for every enabled tool, each desired skill as pull writes
  * it, each rule and agent with its rendered bytes, every instruction file
- * current, each of those files on the checkout's record; the record at the
- * team clone's revision, naming every enabled tool; and, for Codex in
+ * current, each of those files on the checkout's record with that hash; one
+ * complete delivery per enabled tool, as pull judges it, at the team clone's
+ * revision, with no selection change pending; and, for Codex in
  * project-only mode, a committed hook that hands it the team's rules. Fails
  * closed: a team config it cannot read, or a selection conflict, is not
  * ready. Read-only; a skill's destination is judged with the record, as
  * delivery judges it.
  */
 export async function checkoutReadiness(config: LocalConfig): Promise<Readiness> {
-  const { deliveringCheckoutRecord, resolveInstructionBlocks } = await import('./pull.js');
+  const { deliveringCheckoutRecord, resolveInstructionBlocks, teamDelivery } = await import('./pull.js');
   const record = await deliveringCheckoutRecord(config);
   if (!record) return notReady('no delivery record');
   const previous = record.delivered ?? {};
   if (Object.keys(previous).length === 0) return notReady('the delivery record lists no files');
   const { createGit } = await import('./utils/git.js');
   const head = (await createGit(config.repo.localPath).revparse(['HEAD']).catch(() => '')).trim();
-  if (!record.rev || !head.startsWith(record.rev)) return notReady('the delivery is older than the team clone');
   const { loadTeamConfig } = await import('./config.js');
   const teamConfig = await loadTeamConfig(config.repo.localPath);
   if (!teamConfig) return notReady('the team config cannot be read');
@@ -49,13 +50,18 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
   const { installOf, locate, writable } = await import('./locate.js');
   const install = installOf(teamConfig, config);
   const enabled = (config.enabledAgents ?? record.targets).filter((tool) => !isAgentExcluded(config, tool));
+  // Pull's own judgement of one complete delivery per tool: a selection change
+  // (an exclude, a role) still waiting for its full sync is a gap (#1176).
   for (const tool of enabled) {
-    if (writable(await locate(tool, 'skills', install)) !== null && !record.targets.includes(tool)) return notReady(`the delivery record names no delivery for ${tool}`);
+    if (writable(await locate(tool, 'skills', install)) === null) continue;
+    const delivery = await teamDelivery(config, tool);
+    if (!delivery.complete) return notReady(`the delivery for ${tool} is incomplete (${delivery.gap})`);
+    if (delivery.commit !== head) return notReady('the delivery is older than the team clone');
   }
 
   const { buildRolePullContext, resolveDesiredAgents, resolveDesiredRules, resolveDesiredSkills } = await import('./resources/desired.js');
   const { getHandler } = await import('./resources/index.js');
-  const { contentHash, holdsTeamVersion, recordedUnder } = await import('./resources/delivered-copies.js');
+  const { contentHash, holdsTeamVersion, recordsTeamVersion } = await import('./resources/delivered-copies.js');
   const { fileHash } = await import('./utils/fs.js');
   const roleContext = await buildRolePullContext(config);
   const missing: string[] = [];
@@ -74,7 +80,7 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
   for (const item of skills.items) {
     for (const target of await skillHandler.expectedTargets(teamConfig, config, item, previous)) {
       if (!await holdsTeamVersion(previous, item, target.dest)) (await fse.pathExists(target.dest) ? differ : missing).push(target.dest);
-      else if (recordedUnder(previous, target.dest).length === 0) unrecorded.push(target.dest);
+      else if (!await recordsTeamVersion(previous, item, target.dest)) unrecorded.push(target.dest);
     }
   }
   const { items: rules } = await resolveDesiredRules(teamConfig, config, roleContext);
@@ -102,6 +108,13 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
     const { committedSessionHookReadiness } = await import('./instruction-targets.js');
     if (!(await committedSessionHookReadiness('codex', { teamConfig, localConfig: config })).ready) {
       return notReady('Codex has no committed teamai SessionStart hook');
+    }
+    // What that hook hands Codex, rendered as the team-rules handler renders it.
+    const { deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
+    const { teamRulesContext } = await import('./resources/rules.js');
+    const text = deliversInstructionsByHook('codex', config.scope) ? await instructionHookTextFor(teamConfig, config, 'codex') : '';
+    if ((rules.length > 0 || Object.values(blocks).some(Boolean)) && !text && (await teamRulesContext(teamConfig, config)) === null) {
+      return notReady('the Codex SessionStart hook would hand it no team rules or instructions');
     }
   }
   return { ready: true };
@@ -163,7 +176,7 @@ export async function prepareAndCheck(cwd: string): Promise<Readiness> {
     readiness = await checkoutReadiness(config);
     if (readiness.ready) return readiness;
     // An incomplete delivery or record (a file deleted or edited, a tool added) is repaired by a full local sync.
-    deadline.holder = lockHolderNow();
+    noteHolder();
     await deliver(true);
     return await checkoutReadiness(config);
   } finally {
@@ -171,14 +184,20 @@ export async function prepareAndCheck(cwd: string): Promise<Readiness> {
   }
 }
 
-/** What the deadline reports: the lock's holder as last read, never read again when the time is up. */
-const deadline: { timer?: NodeJS.Timeout; lockPath?: string; holder?: string | null; cwd?: string; ms?: number } = {};
+/** The partition lock of the checkout being prepared, and its holder as last read. */
+const lock: { path?: string; holder?: string | null } = {};
+
+/** Note the lock's holder, and tell a supervising parent (`superviseCheckoutPreparation`), which never reads the lock itself. */
+function noteHolder(): void {
+  lock.holder = lockHolderNow();
+  process.send?.({ holder: lock.holder, lockPath: lock.path });
+}
 
 /** The partition lock's holder, read now; null when it is this process (by pid and PID namespace) or unreadable. */
 function lockHolderNow(): string | null {
-  if (deadline.lockPath === undefined) return null;
+  if (lock.path === undefined) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(deadline.lockPath, 'utf-8')) as { holder?: { pid?: number; ns?: string }; pid?: number; startedAt?: string };
+    const parsed = JSON.parse(fs.readFileSync(lock.path, 'utf-8')) as { holder?: { pid?: number; ns?: string }; pid?: number; startedAt?: string };
     const pid = parsed.holder?.pid ?? parsed.pid;
     if (pid === process.pid && parsed.holder?.ns === pidNamespace()) return null; // its own: the delivery ran past the deadline
     return `pid ${pid ?? '?'}${parsed.holder?.ns ? ` in ${parsed.holder.ns}` : ' (an older teamai)'}, since ${parsed.startedAt ?? '?'}`;
@@ -187,52 +206,101 @@ function lockHolderNow(): string | null {
   }
 }
 
-/**
- * Start the deadline of `--prepare-checkout`, once: at command entry, before
- * any migration the CLI runs first. The process ends when it passes, so
- * nothing is written after it; the exit sweep releases this process's locks (#1027).
- */
-export function startPrepareDeadline(deadlineMs: number, cwd: string): void {
-  if (deadline.timer) return;
-  deadline.ms = deadlineMs;
-  deadline.cwd = cwd;
-  deadline.timer = setTimeout(() => {
-    const holder = deadline.holder;
-    const reason = holder
-      ? `lock-held by ${holder} (another teamai pull or push; if no teamai runs on this checkout, host or container, remove ${deadline.lockPath})`
-      : `deadline (${Math.round(deadlineMs / 1000)}s)`;
-    process.stderr.write(`teamai: ${cwd} is not ready: ${reason}\n`);
-    process.exit(NOT_READY_EXIT_CODE);
-  }, deadlineMs);
+/** Set in the child that prepares a checkout for a supervising parent. */
+const CHILD_ENV = 'TEAMAI_PREPARE_CHILD';
+
+export function isPrepareChild(): boolean {
+  return process.env[CHILD_ENV] === '1';
 }
 
-/** The CLI entry: `prepareAndCheck` under the deadline, with a named exit. */
-export async function prepareCheckoutChecked(options: { cwd?: string; deadlineMs?: number } = {}): Promise<number> {
+/** End this process group: the child and every git process it started. */
+function endGroup(pid: number): void {
+  try {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
+    else process.kill(-pid, 'SIGKILL');
+  } catch {
+    // Already gone.
+  }
+}
+
+/**
+ * In the child: end its own group when the supervising parent goes (killed by
+ * its caller's own bound), so no preparation outlives the command that asked
+ * for it. Its channel does not keep the child alive.
+ */
+export function followSupervisor(): void {
+  process.channel?.unref();
+  process.once('disconnect', () => {
+    if (process.platform === 'win32') process.exit(NOT_READY_EXIT_CODE);
+    endGroup(process.pid);
+  });
+}
+
+/**
+ * Run this `pull --prepare-checkout` again as a child in a process group of
+ * its own, and end that group, git children included, when `deadlineMs`
+ * passes or this process is signalled. This process does nothing
+ * synchronous, so the deadline holds whatever the child blocks on: a git
+ * probe, a migration, a held lock. Nothing is written after it. Resolves to
+ * the exit code: the child's, or NOT_READY_EXIT_CODE.
+ */
+export function superviseCheckoutPreparation(deadlineMs: number, cwd: string): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+      cwd,
+      detached: true,
+      windowsHide: true,
+      stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+      env: { ...process.env, [CHILD_ENV]: '1' },
+    });
+    let holder: string | null = null;
+    let lockPath: string | undefined;
+    child.on('message', (message: { holder?: string | null; lockPath?: string }) => {
+      holder = message.holder ?? null;
+      lockPath = message.lockPath ?? lockPath;
+    });
+    const stop = (reason: string): void => {
+      if (child.pid !== undefined) endGroup(child.pid);
+      process.stderr.write(`teamai: ${cwd} is not ready: ${reason}\n`);
+      resolve(NOT_READY_EXIT_CODE);
+    };
+    const timer = setTimeout(() => stop(holder
+      ? `lock-held by ${holder} (another teamai pull or push; if no teamai runs on this checkout, host or container, remove ${lockPath})`
+      : `deadline (${Math.round(deadlineMs / 1000)}s)`), deadlineMs);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => stop(`stopped by ${signal}`));
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      stop(`could not start the preparation (${err.message})`);
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      resolve(code ?? NOT_READY_EXIT_CODE);
+    });
+  });
+}
+
+/** The CLI entry: `prepareAndCheck`, with a named exit. Its deadline is the supervising parent's. */
+export async function prepareCheckoutChecked(options: { cwd?: string } = {}): Promise<number> {
   const cwd = options.cwd ?? process.cwd();
-  startPrepareDeadline(options.deadlineMs ?? DEFAULT_PREPARE_DEADLINE_MS, cwd);
   const say = (reason: string): number => {
     process.stderr.write(`teamai: ${cwd} is not ready: ${reason}\n`);
     return NOT_READY_EXIT_CODE;
   };
-  try {
-    const { detectProjectConfig, loadTeamConfig } = await import('./config.js');
-    const config = await detectProjectConfig(cwd);
-    if (config?.scope === 'project') {
-      const { getDataHome, SYNC_LOCK_FILENAME } = await import('./types.js');
-      deadline.lockPath = path.join(getDataHome(config), SYNC_LOCK_FILENAME);
-      deadline.holder = lockHolderNow();
-    }
-    const readiness = await prepareAndCheck(cwd);
-    if (!readiness.ready) {
-      const holder = lockHolderNow();
-      return say(holder ? `lock-held by ${holder}` : readiness.reason);
-    }
-    if (config && (await loadTeamConfig(config.repo.localPath))?.scripts?.postDeploy) {
-      process.stderr.write(`teamai: scripts.postDeploy was not run offline; run \`teamai script run postDeploy\` in ${cwd} if this checkout needs it\n`);
-    }
-    process.stdout.write(`teamai: ${cwd} is ready\n`);
-    return 0;
-  } finally {
-    if (deadline.timer) clearTimeout(deadline.timer);
+  const { detectProjectConfig, loadTeamConfig } = await import('./config.js');
+  const config = await detectProjectConfig(cwd);
+  if (config?.scope === 'project') {
+    const { getDataHome, SYNC_LOCK_FILENAME } = await import('./types.js');
+    lock.path = path.join(getDataHome(config), SYNC_LOCK_FILENAME);
+    noteHolder();
   }
+  const readiness = await prepareAndCheck(cwd);
+  if (!readiness.ready) {
+    const holder = lockHolderNow();
+    return say(holder ? `lock-held by ${holder}` : readiness.reason);
+  }
+  if (config && (await loadTeamConfig(config.repo.localPath))?.scripts?.postDeploy) {
+    process.stderr.write(`teamai: scripts.postDeploy was not run offline; run \`teamai script run postDeploy\` in ${cwd} if this checkout needs it\n`);
+  }
+  process.stdout.write(`teamai: ${cwd} is ready\n`);
+  return 0;
 }

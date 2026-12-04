@@ -361,7 +361,9 @@ export async function cleanupInactiveNamespaceSkills(
       if (await keepsTrackedCopy(localSkillDir)) continue;
       if (!await mayDeleteSkillCopy(localConfig, localSkillDir)) continue;
       const origin = skillOrigin(localConfig.repo.localPath, skillName);
-      const gone = await removeDeliveredSkillFiles(ledger?.previous, localSkillDir, origin, `skills/${skillName}`, installScopeName(localConfig.scope));
+      const kept = `[${installScopeName(localConfig.scope)}] Kept skill "${skillName}" (${tool}): it has local changes or unpushed files not in the team repo (or could not be verified). Push or back them up, then delete it manually.`;
+      const source = inactiveSkillSources?.get(skillName);
+      const gone = await removeDeliveredSkillFiles(ledger?.previous, localSkillDir, origin, `skills/${skillName}`, installScopeName(localConfig.scope), undefined, kept, source ? [source] : []);
       if (ledger) forgetDelivered(ledger.hashes, localSkillDir);
       if (gone) removed.add(skillName);
       log.debug(`[${installScopeName(localConfig.scope)}] Removed inactive role-scoped skill ${skillName} from ${tool}`);
@@ -666,8 +668,7 @@ async function cleanupTombstonedResources(
           const removal = await judgeRemoval(ledger.previous, localPath, origin, ledger.otherRecords);
           // A copy the member changed goes too (c12 fork); a skill's file the member added stays.
           if (removal === 'edited' && type !== 'skills') removesEditedCopy(localPath, scopeLabel);
-          // A skill is judged file by file below; the whole-copy verdict applies to rules and agents.
-          if (removal === 'notTeamais' && type !== 'skills') {
+          if (removal === 'notTeamais') {
             log.warn(`[${scopeLabel}] ${describeMembersDirLeft(localPath, type === 'rules' ? `rules/${name}.md` : `${type}/${name}`, 'pull')}`);
             continue;
           }
@@ -2264,7 +2265,8 @@ async function pullForScope(
         if (await keepsTrackedCopy(skillDir)) continue;
         if (!await mayDeleteSkillCopy(localConfig, skillDir)) continue;
         const skillOriginOfDir = skillOrigin(localConfig.repo.localPath, dir);
-        const gone = await removeDeliveredSkillFiles(ledger.previous, skillDir, skillOriginOfDir, `skills/${dir}`, scopeLabel);
+        const kept = `[${scopeLabel}] Kept skill "${dir}" (${tool}): it has local changes or unpushed files not in the team repo (or could not be verified). Push or back them up, then delete it manually.`;
+        const gone = await removeDeliveredSkillFiles(ledger.previous, skillDir, skillOriginOfDir, `skills/${dir}`, scopeLabel, undefined, kept, knownRepoSkillSources?.get(dir) ?? []);
         forgetDelivered(ledger.hashes, skillDir);
         if (!gone) continue;
         if (excludedSkills.has(dir)) {
@@ -2294,7 +2296,7 @@ async function pullForScope(
             if (await keepsTrackedCopy(nestedSkillDir)) continue;
             if (!await mayDeleteSkillCopy(localConfig, nestedSkillDir)) continue;
             // teamai's files go, edited ones too, file by file; the member's stay (c12 fork, rule 1).
-            await removeDeliveredSkillFiles(ledger.previous, nestedSkillDir, nestedOrigin, `skills/${skillName}`, scopeLabel);
+            await removeDeliveredSkillFiles(ledger.previous, nestedSkillDir, nestedOrigin, `skills/${skillName}`, scopeLabel, undefined, `Kept ${nestedSkillDir}: it has local changes; delete it when you no longer need them.`);
             forgetDelivered(ledger.hashes, nestedSkillDir);
             log.debug(`Removed excluded skill ${namespace}/${skillName} from ${tool}`);
           }
