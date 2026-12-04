@@ -650,13 +650,21 @@ export function removesEditedCopy(dest: string, scopeLabel?: string): true {
  * a file the member added, a link, or a file of unknown provenance stays,
  * named once; then only the folders left empty go. Returns whether `dir` is gone.
  */
+/**
+ * What `removeDeliveredSkillFiles` did: `gone`, the copy is removed; `left`,
+ * teamai's files went and the member's stay; `kept`, a copy with an edited
+ * file stayed whole (`keepEdited`), so its record must stay too: a later
+ * sweep tells the edit from the team's files only by it.
+ */
+export type SkillCopyRemoval = 'gone' | 'left' | 'kept';
+
 export async function removeDeliveredSkillFiles(
   previous: DeliveredHashes | undefined, dir: string, origin: CopyOrigin, teamRelPath: string, scopeLabel?: string, movedTo?: string,
   /** A sweep of a skill the team still has, only no longer selected here: a copy with an edited file stays whole (so it can be pushed, #1020), with this line. */
   keepEdited?: string,
   /** The team's current versions of the skill: a file with the bytes one of them delivers is teamai's too. */
   sources: readonly string[] = [],
-): Promise<boolean> {
+): Promise<SkillCopyRemoval> {
   const found = await teamaiSkillFiles(previous, dir, origin);
   const teamais = [...found.teamais];
   const members: string[] = [];
@@ -669,7 +677,7 @@ export async function removeDeliveredSkillFiles(
   }
   if (edited.length > 0 && keepEdited !== undefined) {
     warnOnce(keepEdited);
-    return false;
+    return 'kept';
   }
   if (edited.length > 0) {
     if (movedTo === undefined) removesEditedCopy(dir, scopeLabel);
@@ -684,7 +692,15 @@ export async function removeDeliveredSkillFiles(
   }
   const { pruneEmptyDirs } = await import('../utils/fs.js');
   await pruneEmptyDirs(dir);
-  return !await fse.pathExists(dir);
+  return await fse.pathExists(dir) ? 'left' : 'gone';
+}
+
+/** Whether teamai can prove any file of the skill copy `dir` its own (record, team history or a current team version). Read-only. */
+export async function holdsTeamaiSkillFiles(previous: DeliveredHashes | undefined, dir: string, origin: CopyOrigin, sources: readonly string[] = []): Promise<boolean> {
+  const found = await teamaiSkillFiles(previous, dir, origin);
+  if (found.teamais.length > 0) return true;
+  for (const file of found.members) if (await matchesTeamSource(dir, file, sources)) return true;
+  return false;
 }
 
 /** Whether `file` in skill copy `dir` holds the bytes pull writes from the same file of one of `sources`. */

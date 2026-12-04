@@ -75,8 +75,8 @@ function hashes(dir: string): Record<string, string> {
   return out;
 }
 
-function runCLI(args: string[], projectOnly: boolean): Promise<{ code: number | null; output: string }> {
-  const env: Record<string, string | undefined> = {
+function cliEnv(projectOnly: boolean): Record<string, string | undefined> {
+  return {
     ...GIT_ENV,
     HOME: home,
     USERPROFILE: home,
@@ -87,8 +87,11 @@ function runCLI(args: string[], projectOnly: boolean): Promise<{ code: number | 
     TEAMAI_NPM_REGISTRY: 'http://127.0.0.1:9',
     ...(projectOnly ? { TEAMAI_PROJECT_ONLY: '1' } : {}),
   };
+}
+
+function runCLI(args: string[], projectOnly: boolean): Promise<{ code: number | null; output: string }> {
   return new Promise((resolve) => {
-    const child = spawn('node', [CLI, ...args], { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('node', [CLI, ...args], { cwd: project, env: cliEnv(projectOnly), stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     child.stdout.on('data', (d: Buffer) => { output += d.toString(); });
     child.stderr.on('data', (d: Buffer) => { output += d.toString(); });
@@ -520,10 +523,109 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
         }
       });
       expect(alive).toEqual([]);
+
+      // The supervisor killed while its child waits in a synchronous git probe: the group ends anyway.
+      fs.rmSync(marks, { force: true });
+      const parent = spawn('node', [CLI, 'pull', '--prepare-checkout', '--deadline', '60'], { cwd: project, env: cliEnv(true), stdio: 'ignore' });
+      const until = Date.now() + 20_000;
+      while (!fs.existsSync(marks) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(fs.existsSync(marks)).toBe(true);
+      parent.kill('SIGKILL');
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const orphans = fs.readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number).filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect(orphans).toEqual([]);
     } finally {
       fs.rmSync(path.join(binDir, 'git'), { force: true });
     }
   }, 240_000);
+
+  it('keeps an edited skill whole across pulls when it is no longer selected, retires a removed one file by file, repairs wrong hashes, and releases the lock of a preparation it ends', async () => {
+    const seed = path.join(sandbox, `seed-r4-${path.basename(project)}`);
+    const r4Remote = path.join(sandbox, `team-r4-${path.basename(project)}.git`);
+    git(['clone', '-q', remote, seed], sandbox);
+    for (const name of ['alpha', 'beta']) {
+      writeFile(seed, `skills/${name}/SKILL.md`, `---\nname: ${name}\ndescription: d\n---\nTeam ${name}.\n`);
+      writeFile(seed, `skills/${name}/reference.txt`, `Team ${name} reference.\n`);
+    }
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'alpha beta'], seed);
+    git(['clone', '-q', '--bare', seed, r4Remote], sandbox);
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', `url.${r4Remote}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${r4Remote}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'codex hook'], project);
+    expect((await runCLI([...INIT.slice(0, -2), 'claude,codex,agy', '--force'], true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    const stateFile = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'state.json')).find((file) => fs.existsSync(file))!;
+    const readState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { lastPullByWorkspace: Record<string, { delivered?: Record<string, string> }> };
+    const editState = (edit: (delivered: Record<string, string>) => void): void => {
+      const state = readState();
+      for (const record of Object.values(state.lastPullByWorkspace)) if (record.delivered) edit(record.delivered);
+      fs.writeFileSync(stateFile, JSON.stringify(state));
+    };
+
+    // Wrong recorded hashes for a rule and an agent, files intact: repaired.
+    const rule = path.join(project, '.claude/rules/team-rule.md');
+    const agent = path.join(project, '.claude/agents/team-agent.md');
+    const recorded = (file: string) => Object.values(readState().lastPullByWorkspace).map((record) => record.delivered?.[file]).find(Boolean);
+    const good = { rule: recorded(rule), agent: recorded(agent) };
+    editState((delivered) => { delivered[rule] = '0'.repeat(64); delivered[agent] = '0'.repeat(64); });
+    const hashes = await runCLI(['pull', '--prepare-checkout'], true);
+    expect(hashes.code, hashes.output).toBe(0);
+    expect({ rule: recorded(rule), agent: recorded(agent) }).toEqual(good);
+
+    // An edited copy of a skill the team still has stays whole when excluded, in both folders, over two more pulls.
+    writeFile(project, '.agents/skills/alpha/reference.txt', 'My edit.\n');
+    writeFile(project, '.agents/skills/alpha/my-note.md', 'Mine.\n');
+    writeFile(project, '.claude/skills/alpha/reference.txt', 'My Claude edit.\n');
+    expect((await runCLI(['skill', 'exclude', 'add', 'alpha'], true)).code).toBe(0);
+    const excluded = await runCLI(['pull', '--prepare-checkout'], true);
+    expect(excluded.code, excluded.output).toBe(0);
+    for (let run = 0; run < 2; run++) expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    expect(read(project, '.agents/skills/alpha/reference.txt')).toBe('My edit.\n');
+    expect(read(project, '.agents/skills/alpha/my-note.md')).toBe('Mine.\n');
+    expect(fs.existsSync(path.join(project, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(read(project, '.claude/skills/alpha/reference.txt')).toBe('My Claude edit.\n');
+    expect(fs.existsSync(path.join(project, '.claude/skills/alpha/SKILL.md'))).toBe(true);
+
+    // A skill the team removes, its record lost and a member file added: its team files go, the member's stays.
+    editState((delivered) => { for (const file of Object.keys(delivered)) if (file.includes('/skills/beta/')) delete delivered[file]; });
+    writeFile(project, '.agents/skills/beta/member.txt', 'Member.\n');
+    fs.rmSync(path.join(seed, 'skills/beta'), { recursive: true });
+    writeFile(seed, 'skills/.removed', 'beta\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'remove beta'], seed);
+    git(['push', '-q', r4Remote, 'HEAD:main'], seed);
+    const retired = await runCLI(['pull', '--force'], true);
+    expect(retired.code, retired.output).toBe(0);
+    for (const dir of ['.agents/skills/beta', '.claude/skills/beta']) {
+      expect(fs.existsSync(path.join(project, dir, 'SKILL.md')), `${dir}\n${retired.output}`).toBe(false);
+      expect(fs.existsSync(path.join(project, dir, 'reference.txt')), dir).toBe(false);
+    }
+    expect(read(project, '.agents/skills/beta/member.txt')).toBe('Member.\n');
+
+    // A preparation ended at its deadline while it holds the partition lock leaves no lock behind.
+    const lock = path.join(path.dirname(stateFile), '.sync-lock');
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    fs.rmSync(rule);
+    fs.writeFileSync(path.join(binDir, 'git'), `#!/bin/sh\nif [ -f "${lock}" ]; then sleep 30; fi\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    try {
+      const held = await runCLI(['pull', '--prepare-checkout', '--deadline', '4'], true);
+      expect(held.code, held.output).toBe(3);
+    } finally {
+      fs.rmSync(path.join(binDir, 'git'), { force: true });
+    }
+    expect(fs.existsSync(lock)).toBe(false);
+  }, 300_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);

@@ -257,7 +257,7 @@ export function skillTargetsFor(
     // File by file: a recorded file goes (an edited one with a warning), an
     // unrecorded one only on the team history's proof; anything else stays.
     if (!await mayDeleteSkillCopy(localConfig, own)) return;
-    if (await removeDeliveredSkillFiles(previous, own, origin, `skills/${skillName}`, undefined, shared)) {
+    if (await removeDeliveredSkillFiles(previous, own, origin, `skills/${skillName}`, undefined, shared) === 'gone') {
       log.debug(`Removed TeamAI skill ${skillName} from ${configuredSkillsPath}: Codex reads it from ${SHARED_AGENT_SKILLS_PATH}`);
     } else {
       log.warn(`Codex skill conflict for ${skillName}: keeping different copies in ${SHARED_AGENT_SKILLS_PATH} and ${configuredSkillsPath}; the files there that are not teamai's stay, so Codex may list ${skillName} twice until you move them.`);

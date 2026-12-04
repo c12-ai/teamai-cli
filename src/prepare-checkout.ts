@@ -71,7 +71,7 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
     const hash = await fileHash(dest);
     if (hash === null) missing.push(dest);
     else if (content !== undefined && hash !== contentHash(content)) differ.push(dest);
-    else if (previous[dest] === undefined) unrecorded.push(dest);
+    else if (previous[dest] !== hash) unrecorded.push(dest);
   };
 
   const skills = await resolveDesiredSkills(teamConfig, config, roleContext);
@@ -234,6 +234,49 @@ export function followSupervisor(): void {
     if (process.platform === 'win32') process.exit(NOT_READY_EXIT_CODE);
     endGroup(process.pid);
   });
+  // The child's own event loop can be blocked (a synchronous git probe), so
+  // a small process in its group watches the supervisor too.
+  if (process.platform !== 'win32') {
+    spawn(process.execPath, ['-e', SUPERVISOR_WATCH, String(process.ppid), String(process.pid)], { stdio: 'ignore' }).unref();
+  }
+}
+
+/** Run as `node -e` with the supervisor's and the child's pid: ends the child's group once the supervisor is gone, and itself once the child is. */
+const SUPERVISOR_WATCH = `
+const [supervisor, child] = process.argv.slice(1).map(Number);
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+setInterval(() => {
+  if (!alive(child)) process.exit(0);
+  if (!alive(supervisor)) { try { process.kill(-child, 'SIGKILL'); } catch {} process.exit(0); }
+}, 200);
+`;
+
+/**
+ * Release the partition lock the killed child held, and only that lock: it
+ * names the child's pid in this PID namespace. Taken aside first, so a lock
+ * another process re-created meanwhile is put back. Its exit sweep cannot run
+ * after SIGKILL, and a waiter in another namespace (host or container) would
+ * hold a lock left behind (#1027).
+ */
+function releaseLockOf(lockPath: string | undefined, pid: number | undefined): void {
+  if (lockPath === undefined || pid === undefined) return;
+  try {
+    const content = fs.readFileSync(lockPath, 'utf-8');
+    const parsed = JSON.parse(content) as { holder?: { pid?: number; ns?: string } };
+    if (parsed.holder?.pid !== pid || parsed.holder.ns !== pidNamespace()) return;
+    const aside = `${lockPath}.released-${pid}`;
+    fs.renameSync(lockPath, aside);
+    if (fs.readFileSync(aside, 'utf-8') !== content) {
+      try {
+        fs.linkSync(aside, lockPath);
+      } catch {
+        // Another lock was created meanwhile: it stays.
+      }
+    }
+    fs.rmSync(aside, { force: true });
+  } catch {
+    // Gone already, or not readable: nothing of the child's to release.
+  }
 }
 
 /**
@@ -259,10 +302,19 @@ export function superviseCheckoutPreparation(deadlineMs: number, cwd: string): P
       holder = message.holder ?? null;
       lockPath = message.lockPath ?? lockPath;
     });
+    const exited = new Promise<void>((done) => child.once('exit', () => done()));
+    let stopping = false;
     const stop = (reason: string): void => {
+      if (stopping) return;
+      stopping = true;
+      clearTimeout(timer);
       if (child.pid !== undefined) endGroup(child.pid);
       process.stderr.write(`teamai: ${cwd} is not ready: ${reason}\n`);
-      resolve(NOT_READY_EXIT_CODE);
+      // Once the child is gone (a SIGKILL cannot be caught), its lock is released here.
+      void Promise.race([exited, new Promise((done) => setTimeout(done, 2_000))]).then(() => {
+        releaseLockOf(lockPath, child.pid);
+        resolve(NOT_READY_EXIT_CODE);
+      });
     };
     const timer = setTimeout(() => stop(holder
       ? `lock-held by ${holder} (another teamai pull or push; if no teamai runs on this checkout, host or container, remove ${lockPath})`
@@ -273,6 +325,7 @@ export function superviseCheckoutPreparation(deadlineMs: number, cwd: string): P
       stop(`could not start the preparation (${err.message})`);
     });
     child.on('exit', (code) => {
+      if (stopping) return;
       clearTimeout(timer);
       resolve(code ?? NOT_READY_EXIT_CODE);
     });
