@@ -272,8 +272,9 @@ describe.skipIf(process.platform === 'win32')('doctor, pull --dry-run and backgr
     const healthy = m.teamai(['doctor'], app);
     expect(healthy).toContain('Git exclude for delivered team resources: on, from sharing.gitExclude.enabled: true in the team\'s teamai.yaml.');
     expect(healthy).toContain('✔ Delivered team resources are kept out of git');
-    expect(healthy).toContain(`.claude/skills/fe-skill/SKILL.md is delivered by teamai, but git tracks it in ${app}, so teamai lists no line for it. `
-      + 'Run `git rm --cached .claude/skills/fe-skill/SKILL.md` there and commit if the repository should not hold it.');
+    // A skill the repository tracks is the repository's (c12 fork): teamai delivers nothing there, so lists nothing for it.
+    expect(healthy).toContain(`Kept ${path.join(app, '.claude/skills/fe-skill')}: this repository tracks a skill named fe-skill, so the team skill is not delivered here.`);
+    expect(healthy).not.toContain('.claude/skills/fe-skill/SKILL.md is delivered by teamai');
 
     write(path.join(app, '.gitignore'), '!/.claude/rules/team-rule.md\n');
     const content = read(exclude);
@@ -374,8 +375,9 @@ describe.skipIf(process.platform === 'win32')('doctor, pull --dry-run and backgr
     const kept = `Kept ${skillDir}: this repository tracks it, so teamai does not delete it. Run \`git rm -r ${skillDir}\` and commit if the repository no longer needs it.`;
     expect(m.teamai(['pull'], app)).toContain(kept);
 
+    // teamai never delivered the tracked skill (c12 fork), so doctor has no copy of its own to note there.
     const doctor = m.teamai(['doctor'], app);
-    expect(doctor).toContain(kept);
+    expect(doctor).not.toContain(kept);
     expect(doctor).toContain('✔ Delivered team resources are kept out of git');
     expect(status(m, app)).toEqual([]);
   }, 120_000);

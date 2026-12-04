@@ -400,6 +400,8 @@ describe('delivered team skills stay out of git (#915)', () => {
     // The copy is rewritten in place: a directory that refuses new entries fails it.
     const copy = path.join(m.dir, '.claude', 'skills', 'fe-skill');
     expect(m.teamSkillEntries()).toEqual([]);
+    // A copy that already is the team version is not rewritten (c12 fork): the team changes it, with a new file.
+    m.teamCommit({ 'skills/fe-skill/NOTES.md': 'New team notes.\n' });
     fs.chmodSync(copy, 0o555);
     try {
       const pulled = m.ok(['pull', '--force']);
@@ -1169,6 +1171,11 @@ describe('explicit commands and layout migrations never delete a file the busine
     kept: string;
     /** Where the resource lives now, for a layout migration. */
     movedTo?: string;
+    /**
+     * A team skill whose name the repository tracks in that folder (c12 fork):
+     * not delivered there at all, named once with this skill directory.
+     */
+    trackedSkill?: string;
   }
   const commit = (m: Machine, files: Record<string, string>, also: string[] = []): void => {
     for (const [rel, content] of Object.entries(files)) writeFile(path.join(m.dir, rel), content);
@@ -1234,7 +1241,7 @@ describe('explicit commands and layout migrations never delete a file the busine
       },
       trigger: (m) => m.ok(['pull', '--force']).output,
       kept: '.codex/skills/fe-skill',
-      movedTo: '.agents/skills/fe-skill',
+      trackedSkill: '.codex/skills/fe-skill',
     },
     {
       // An older release's teamai-recall agent for Codex, which reads .toml.
@@ -1260,6 +1267,7 @@ describe('explicit commands and layout migrations never delete a file the busine
       setup: (m) => commit(m, {}, ['.claude/skills/dup']),
       trigger: (m) => `${m.ok(['roles', 'set', 'fe']).output}${m.ok(['pull']).output}`,
       kept: '.claude/skills/dup/extra.md',
+      trackedSkill: '.claude/skills/dup',
     },
     // An earlier release's copy of a team rule named teamai-context, where nothing rewrites that path:
     // OpenCode's instruction file is .opencode/teamai-context.md, and Kiro takes none.
@@ -1290,7 +1298,9 @@ describe('explicit commands and layout migrations never delete a file the busine
     const output = row.trigger(m);
     expect(deletions(m), output).toEqual([]);
     expect(fs.existsSync(path.join(m.dir, row.kept)), output).toBe(true);
-    const line = row.movedTo === undefined ? trackedKept(m, row.kept) : trackedMoved(m, row.kept, row.movedTo);
+    const line = row.trackedSkill !== undefined
+      ? `Kept ${path.join(m.dir, row.trackedSkill)}: this repository tracks a skill named ${path.basename(row.trackedSkill)}, so the team skill is not delivered here.`
+      : row.movedTo === undefined ? trackedKept(m, row.kept) : trackedMoved(m, row.kept, row.movedTo);
     expect(times(output, line), output).toBe(1);
   });
 
