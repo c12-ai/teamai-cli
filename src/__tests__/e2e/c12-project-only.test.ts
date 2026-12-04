@@ -197,15 +197,17 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
 
     // HOME: the host's agent dirs are byte-for-byte unchanged, nothing added.
     expect({ ...hashes(path.join(home, '.claude')), ...hashes(path.join(home, '.codex')) }).toEqual(homeAgents);
-    // Project: the team version replaces the same-named committed symlinks
-    // (even the dangling one), each named in a warning; nothing else changes.
-    expect(git(['status', '--porcelain', '--untracked-files=no'], project), pull.output).not.toMatch(/project-rule|settings\.json|config\.toml|hooks\.json/);
-    expect(fs.lstatSync(path.join(project, '.claude/skills/team-skill')).isSymbolicLink()).toBe(false);
+    // Project: the team version replaces the same-named committed agent
+    // symlink (even dangling), named in a warning. A committed skill is the
+    // repository's (c12 fork): its link stays, with one warning. Nothing tracked changes.
+    // Only the agent link changes: agents keep fork rule 1.
+    expect(git(['status', '--porcelain', '--untracked-files=no'], project), pull.output).toBe('T .claude/agents/team-agent.md');
+    expect(fs.lstatSync(path.join(project, '.claude/skills/team-skill')).isSymbolicLink()).toBe(true);
     expect(fs.lstatSync(path.join(project, '.claude/agents/team-agent.md')).isSymbolicLink()).toBe(false);
     expect(fs.existsSync(path.join(project, 'no-such-agent.md'))).toBe(false);
     expect(read(project, '.agents/skills/team-skill/SKILL.md')).toBe(TEAM_SKILL);
     expect(init.output + pull.output).toMatch(/Replaced \S*\.claude\/agents\/team-agent\.md \(a symlink\)/);
-    expect(init.output + pull.output).toMatch(/Replaced \S*\.claude\/skills\/team-skill \(a symlink\)/);
+    expect(init.output + pull.output).toMatch(/Kept \S*\.claude\/skills\/team-skill: this repository tracks a skill named team-skill/);
     for (const [file, content] of Object.entries(COMMITTED)) expect(read(project, file)).toBe(content);
 
     // Built-in and team hooks: in Claude's untracked project settings file.
@@ -215,7 +217,6 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     // MCP: Claude's untracked .mcp.json; Codex's committed config.toml skipped.
     expect(JSON.parse(read(project, '.mcp.json')).mcpServers['team-mcp']).toBeDefined();
     // Delivered resources.
-    expect(fs.existsSync(path.join(project, '.claude/skills/team-skill/SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(project, '.claude/rules/team-rule.md'))).toBe(true);
     expect(fs.existsSync(path.join(project, '.claude/agents/team-agent.md'))).toBe(true);
     // No git hook.
@@ -226,6 +227,56 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     // Said, not skipped: a new linked worktree waits for its first session start.
     expect(doctor.output).toMatch(/No git hook in project-only mode/);
   }, 180_000);
+
+  it('gives Codex and Antigravity one copy in .agents/skills, and never writes a skill the repository tracks', async () => {
+    // A second team skill the project does not commit, so both cases show.
+    const seed = path.join(sandbox, `seed-agy-${path.basename(project)}`);
+    const agyRemote = path.join(sandbox, `team-agy-${path.basename(project)}.git`);
+    git(['clone', '-q', remote, seed], sandbox);
+    writeFile(seed, 'skills/shared-skill/SKILL.md', '---\nname: shared-skill\ndescription: shared fixture\n---\nShared.\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'shared skill'], seed);
+    git(['clone', '-q', '--bare', seed, agyRemote], sandbox);
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', `url.${agyRemote}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${agyRemote}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+    // The project also tracks a link and a file deleted from the work tree, under team names.
+    writeFile(seed, 'skills/linked-skill/SKILL.md', '---\nname: linked-skill\ndescription: d\n---\nTeam.\n');
+    writeFile(seed, 'skills/indexed-skill/SKILL.md', '---\nname: indexed-skill\ndescription: d\n---\nTeam.\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'more'], seed);
+    git(['push', '-q', agyRemote, 'HEAD:main'], seed);
+    fs.symlinkSync('team-skill', path.join(project, '.agents/skills/linked-skill'));
+    writeFile(project, '.agents/skills/indexed-skill/SKILL.md', 'Repo copy.\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'more project skills'], project);
+    fs.rmSync(path.join(project, '.agents/skills/indexed-skill'), { recursive: true });
+    const before = git(['status', '--porcelain'], project);
+    const homeAgents = hashes(home);
+
+    const init = await runCLI([...INIT.slice(0, -2), 'claude,codex,agy', '--force'], true);
+    expect(init.code, init.output).toBe(0);
+    const pull = await runCLI(['pull', '--force'], true);
+    expect(pull.code, pull.output).toBe(0);
+
+    // One shared copy: Antigravity and Codex read .agents/skills; Codex has no second one.
+    expect(fs.existsSync(path.join(project, '.agents/skills/shared-skill/SKILL.md')), pull.output).toBe(true);
+    expect(fs.existsSync(path.join(project, '.codex/skills/shared-skill'))).toBe(false);
+    // Tracked names: the repository's entries stay as they were, Codex gets no fallback copy.
+    expect(read(project, '.agents/skills/team-skill/SKILL.md')).toBe(TEAM_SKILL);
+    expect(fs.lstatSync(path.join(project, '.agents/skills/linked-skill')).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(path.join(project, '.agents/skills/indexed-skill'))).toBe(false);
+    for (const name of ['team-skill', 'linked-skill', 'indexed-skill']) {
+      expect(fs.existsSync(path.join(project, '.codex/skills', name)), name).toBe(false);
+      expect(init.output + pull.output).toMatch(new RegExp(`Kept \\S*\\.agents/skills/${name}: this repository tracks a skill named ${name}`));
+    }
+    const skillStatus = (): string => git(['status', '--porcelain'], project).split('\n').filter((line) => line.includes('/skills/')).join('\n');
+    expect(skillStatus()).toBe(before.split('\n').filter((line) => line.includes('/skills/')).join('\n'));
+    // Nothing in HOME: no ~/.gemini, no ~/.agents.
+    expect(fs.existsSync(path.join(home, '.gemini'))).toBe(false);
+    expect(hashes(home)).toEqual(expect.objectContaining(homeAgents));
+    expect(Object.keys(hashes(home)).some((file) => file.startsWith('.agents') || file.startsWith('.gemini'))).toBe(false);
+  }, 240_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);

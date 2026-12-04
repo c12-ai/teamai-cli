@@ -19,6 +19,7 @@ import { deliversEveryNamespace } from '../resource-namespaces.js';
 import { deliveredMembers } from '../workspace-children.js';
 import { assertSafeFallbackNamespaces } from '../manifest-schema.js';
 import { assertWithinRoot, resolveReal } from '../utils/path-safety.js';
+import { gitUntracked } from '../git-exclude.js';
 import { openPrDestinations, recordedNamespace } from '../utils/pending-push.js';
 import { splitFrontmatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import {
@@ -129,6 +130,11 @@ export function describeOutsideSkillLink(skillDir: string): string {
  */
 export type SharedSkillOwnership = (sharedDir: string) => Promise<boolean>;
 
+/** What pull prints for a team skill whose name a repository-tracked skill already has (c12 fork). */
+export function describeTrackedSkill(dir: string, skillName: string): string {
+  return `Kept ${dir}: this repository tracks a skill named ${skillName}, so the team skill is not delivered here. Rename one of them.`;
+}
+
 /** What a full pull prints while Codex sees the member's `.agents/skills/<name>` and teamai's copy. */
 export function codexSkillConflictLine(skillName: string, configuredSkillsPath: string): string {
   const shared = path.posix.join(SHARED_AGENT_SKILLS_PATH, skillName);
@@ -170,7 +176,8 @@ export async function resolveSkillDestination(
     if (!await pathExists(sharedDestination)) return configuredDestination;
     if (!await ownsShared(sharedDestination)) {
       // The member's skill, or another tool's: never written, so Codex sees both.
-      if (sourcePath) log.warn(codexSkillConflictLine(skillName, configuredSkillsPath));
+      // One the repository tracks gets no Codex copy at all (resolveTargets), so no conflict to name.
+      if (sourcePath && await gitUntracked(sharedDestination, 'entry')) log.warn(codexSkillConflictLine(skillName, configuredSkillsPath));
       return configuredDestination;
     }
     // No source to compare against: the caller only wants to know where the
@@ -1273,7 +1280,19 @@ export class SkillsHandler extends ResourceHandler {
       const ownsShared = async (dest: string): Promise<boolean> =>
         await allowsSkillDirectory(guard, dest) && (await judgeCopy(ledger?.previous, item, { tool, dest, origin })).kind !== 'member';
       const dest = await skillTarget({ tool, skillName: item.name, ownsShared, sourcePath });
-      if (dest) targets.push({ tool, dest, origin });
+      if (!dest) continue;
+      // A skill the repository tracks is the repository's (c12 fork): never
+      // overwritten, and Codex does not fall back to its own folder beside
+      // one in `.agents/skills`, where it would list the name twice.
+      const shared = where.shared ? path.join(where.shared.path, item.name) : null;
+      const tracked = !await gitUntracked(dest, 'entry') ? dest
+        : shared !== null && shared !== dest && !await gitUntracked(shared, 'entry') ? shared : null;
+      if (tracked !== null) {
+        warnOnce(describeTrackedSkill(tracked, item.name));
+        ledger?.toolsMissingSkills.add(tool);
+        continue;
+      }
+      targets.push({ tool, dest, origin });
     }
     return targets;
   }
