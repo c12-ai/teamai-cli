@@ -627,6 +627,33 @@ export function removesEditedCopy(dest: string, scopeLabel?: string): true {
 }
 
 /**
+ * Remove a skill copy teamai no longer delivers at `dir`, file by file (c12
+ * fork): each file teamai delivered (on `previous`, or a version in the team
+ * history `origin` names) goes, an edited one too with one warning (rule 1);
+ * a file the member added, a link, or a file of unknown provenance stays,
+ * named once; then only the folders left empty go. Returns whether `dir` is gone.
+ */
+export async function removeDeliveredSkillFiles(
+  previous: DeliveredHashes | undefined, dir: string, origin: CopyOrigin, teamRelPath: string, scopeLabel?: string, movedTo?: string,
+): Promise<boolean> {
+  const { teamais, members } = await teamaiSkillFiles(previous, dir, origin);
+  for (const file of teamais) {
+    if (previous?.[file] !== undefined && !await recordedUnchanged(previous, file)) {
+      if (movedTo === undefined) removesEditedCopy(dir, scopeLabel);
+      else warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}Removed ${dir}: the team version is in ${movedTo} now (local edits discarded)`);
+      break;
+    }
+  }
+  for (const file of teamais) await fse.remove(file);
+  for (const file of members) {
+    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}${describeMembersDirLeft(file, `${teamRelPath}/${path.relative(dir, file).split(path.sep).join('/')}`, 'pull')}`);
+  }
+  const { pruneEmptyDirs } = await import('../utils/fs.js');
+  await pruneEmptyDirs(dir);
+  return !await fse.pathExists(dir);
+}
+
+/**
  * What happens to the copy at `dest` of a resource no longer delivered there.
  * - `remove`: teamai's and unchanged, or teamai's by `origin` (a skill
  *   directory by every file in it, `isTeamaiSkillCopy`). Without a record and

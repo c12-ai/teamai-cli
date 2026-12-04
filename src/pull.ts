@@ -37,7 +37,7 @@ import { placesOf, placesRecordOf, placesUnmoved, recordPlaces, type PlacesRecor
 import { flatStemsOfRemoved, ruleFileExtensionForTool, ruleFormatForTool, ruleStemsForTool } from './resources/rule-format.js';
 import { AGENT_FILE_EXTENSIONS } from './resources/agent-format.js';
 import {
-  deliveredSkillFiles, describeMembersDirLeft, forgetDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, removesEditedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
+  deliveredSkillFiles, describeMembersDirLeft, forgetDelivered, holdsNonRegular, isLink, judgeCopy, judgeRemoval, keepsTrackedCopy, removeDeliveredSkillFiles, removesEditedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
   type DeliveredHashes, type DeliveryLedger,
 } from './resources/delivered-copies.js';
 import { BUILTIN_SKILL_NAMES } from './builtin-skills.js';
@@ -435,16 +435,16 @@ async function sweepSharedSkillCopies(
   for (const name of await listDirs(sharedDir)) {
     if (BUILTIN_SKILL_NAMES.has(name) || !swept(name)) continue;
     const dir = path.join(sharedDir, name);
-    const removal = await judgeRemoval(ledger?.previous, dir, skillOrigin(localConfig.repo.localPath, name), ledger?.otherRecords);
-    // A copy the member changed goes too (c12 fork).
-    if (removal === 'edited') removesEditedCopy(dir, scopeLabel);
+    const origin = skillOrigin(localConfig.repo.localPath, name);
+    const removal = await judgeRemoval(ledger?.previous, dir, origin, ledger?.otherRecords);
     if (removal === 'notTeamais') {
       warnOnce(`[${scopeLabel}] ${describeMembersDirLeft(dir, `skills/${name}`, 'pull')}`);
       continue;
     }
     if (await keepsTrackedCopy(dir)) continue;
     if (!await mayDeleteSkillCopy(localConfig, dir)) continue;
-    await remove(dir);
+    // teamai's files go, edited ones too (c12 fork); a file the member added stays.
+    await removeDeliveredSkillFiles(ledger?.previous, dir, origin, `skills/${name}`, scopeLabel);
     if (ledger) forgetDelivered(ledger.hashes, dir);
     removed.push(name);
     log.debug(`[${scopeLabel}] Removed skill ${name} from ${SHARED_AGENT_SKILLS_PATH}: no longer delivered here`);
@@ -711,15 +711,16 @@ async function cleanupTombstonedResources(
               : type === 'skills' ? skillOrigin(localConfig.repo.localPath, name)
                 : undefined;
           const removal = await judgeRemoval(ledger.previous, localPath, origin, ledger.otherRecords);
-          // A copy the member changed goes too (c12 fork).
-          if (removal === 'edited') removesEditedCopy(localPath, scopeLabel);
+          // A copy the member changed goes too (c12 fork); a skill's file the member added stays.
+          if (removal === 'edited' && type !== 'skills') removesEditedCopy(localPath, scopeLabel);
           if (removal === 'notTeamais') {
             log.warn(`[${scopeLabel}] ${describeMembersDirLeft(localPath, type === 'rules' ? `rules/${name}.md` : `${type}/${name}`, 'pull')}`);
             continue;
           }
           if (await keepsTrackedCopy(localPath)) continue;
           if (type === 'skills' && !await mayDeleteSkillCopy(localConfig, localPath)) continue;
-          await remove(localPath);
+          if (type === 'skills' && origin !== undefined && !await isLink(localPath)) await removeDeliveredSkillFiles(ledger.previous, localPath, origin, `skills/${name}`, scopeLabel);
+          else await remove(localPath);
           forgetDelivered(ledger.hashes, localPath);
           log.debug(`[${scopeLabel}] Cleaned up tombstoned ${type} ${name} from ${dir}`);
         }

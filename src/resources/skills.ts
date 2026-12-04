@@ -23,7 +23,7 @@ import { gitUntracked } from '../git-exclude.js';
 import { openPrDestinations, recordedNamespace } from '../utils/pending-push.js';
 import { splitFrontmatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import {
-  blockingEntries, deliveredSkillFiles, holdsTeamVersion, describeKeptDir, describeMembersDirLeft, describeMembersFile, describeMembersLink, describeSkippedLink, isLink, judgeCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy,
+  blockingEntries, deliveredSkillFiles, holdsTeamVersion, removeDeliveredSkillFiles, describeKeptDir, describeMembersDirLeft, describeMembersFile, describeMembersLink, describeSkippedLink, isLink, judgeCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy,
   isRecordedFromTeamSkill, isTeamSkillAsDelivered, isUneditedSkillCopy, membersLinkAt, ownsSkillDir, recordDelivered, recordedUnder, teamaiSkillFiles,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
@@ -217,6 +217,8 @@ export interface SkillTargetRequest {
    * conflict. Omit it to resolve a destination without those side effects.
    */
   sourcePath?: string;
+  /** The checkout's delivery record: the only proof that an edited copy in Codex's own folder was teamai's (c12 fork). */
+  previous?: DeliveredHashes;
 }
 
 /**
@@ -236,7 +238,7 @@ export function skillTargetsFor(
   const toolPaths = scopedToolPaths(teamConfig, localConfig);
   // Asked once per run, and only once a Codex skill needs it.
   let sharedDelivered: Promise<boolean> | undefined;
-  return async ({ tool, skillName, ownsShared, sourcePath }) => {
+  return async ({ tool, skillName, ownsShared, sourcePath, previous }) => {
     const where = await locate(tool, 'skills', install);
     const skillsDir = writable(where)?.path ?? null;
     const configuredSkillsPath = toolPaths[tool]?.skills;
@@ -255,11 +257,17 @@ export function skillTargetsFor(
       // proves it teamai's, so the move does not leave Codex a second version.
       const configuredDestination = path.join(skillsDir, skillName);
       if (sourcePath && await pathExists(configuredDestination)) {
-        if (await judgeRemoval(undefined, configuredDestination, skillOrigin(localConfig.repo.localPath, skillName)) !== 'remove') {
+        const origin = skillOrigin(localConfig.repo.localPath, skillName);
+        // An edited copy goes only on the record's proof, file by file, with a warning (c12 fork); a matching name proves nothing.
+        const removal = await judgeRemoval(previous, configuredDestination, origin);
+        if (removal === 'notTeamais' || (removal === 'edited' && recordedUnder(previous ?? {}, configuredDestination).length === 0)) {
           log.warn(`Codex skill conflict for ${skillName}: keeping different copies in ${SHARED_AGENT_SKILLS_PATH} and ${configuredSkillsPath}`);
         } else if (!await keepsTrackedCopy(configuredDestination, sharedDestination) && await mayDeleteSkillCopy(localConfig, configuredDestination)) {
-          await remove(configuredDestination);
-          log.debug(`Removed TeamAI skill ${skillName} from ${configuredSkillsPath}: Codex reads it from ${SHARED_AGENT_SKILLS_PATH}`);
+          const gone = removal === 'remove' && !await isLink(configuredDestination)
+            ? (await remove(configuredDestination), true)
+            : await removeDeliveredSkillFiles(previous, configuredDestination, origin, `skills/${skillName}`, undefined, sharedDestination);
+          if (gone) log.debug(`Removed TeamAI skill ${skillName} from ${configuredSkillsPath}: Codex reads it from ${SHARED_AGENT_SKILLS_PATH}`);
+          else log.warn(`Codex skill conflict for ${skillName}: files you added stay in ${path.posix.join(configuredSkillsPath, skillName)}, so Codex may list ${skillName} twice until you move them.`);
         }
       }
       return sharedDestination;
@@ -1279,7 +1287,7 @@ export class SkillsHandler extends ResourceHandler {
       }
       const ownsShared = async (dest: string): Promise<boolean> =>
         await allowsSkillDirectory(guard, dest) && (await judgeCopy(ledger?.previous, item, { tool, dest, origin })).kind !== 'member';
-      const dest = await skillTarget({ tool, skillName: item.name, ownsShared, sourcePath });
+      const dest = await skillTarget({ tool, skillName: item.name, ownsShared, sourcePath, previous: ledger?.previous });
       if (!dest) continue;
       // A skill the repository tracks is the repository's (c12 fork): never
       // overwritten, and Codex does not fall back to its own folder beside

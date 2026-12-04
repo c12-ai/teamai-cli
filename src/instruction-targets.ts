@@ -296,7 +296,7 @@ function hooksFileOf(tool: string, context: { teamConfig: TeamaiConfig; localCon
  * registers a SessionStart command that dispatches teamai's session-start for
  * `tool`. The file is only read.
  */
-async function committedSessionHookReadiness(
+export async function committedSessionHookReadiness(
   tool: string,
   context: { teamConfig: TeamaiConfig; localConfig: LocalConfig },
 ): Promise<{ ready: boolean; fix: string }> {

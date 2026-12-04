@@ -49,6 +49,8 @@ Generated: do not edit by hand. Regenerate with
   - `--silent` — Silent mode (for hooks)
   - `--force` — Force full sync even if repo is unchanged
   - `--team-ref <ref>` — Pin this workspace to a branch, tag or commit of the team repo; the default branch unpins it
+  - `--prepare-checkout` — Before an agent starts here: deliver offline from the local team clone, then check this checkout is complete; exit 3 with the reason when it is not
+  - `--deadline <seconds>` — With --prepare-checkout: give up after this many seconds (default 90)
 
 ## status
 

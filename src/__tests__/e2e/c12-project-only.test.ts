@@ -287,6 +287,95 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     expect(Object.keys(hashes(home)).some((file) => file.startsWith('.agents') || file.startsWith('.gemini'))).toBe(false);
   }, 240_000);
 
+  it('removes only the files teamai delivered: a member\'s added files survive a team removal and the move to .agents/skills', async () => {
+    const seed = path.join(sandbox, `seed-f4b-${path.basename(project)}`);
+    const f4bRemote = path.join(sandbox, `team-f4b-${path.basename(project)}.git`);
+    git(['clone', '-q', remote, seed], sandbox);
+    for (const name of ['alpha', 'beta', 'gamma']) {
+      writeFile(seed, `skills/${name}/SKILL.md`, `---\nname: ${name}\ndescription: d\n---\nTeam ${name}.\n`);
+      writeFile(seed, `skills/${name}/ref/r.md`, `ref ${name}\n`);
+    }
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'three skills'], seed);
+    git(['clone', '-q', '--bare', seed, f4bRemote], sandbox);
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', `url.${f4bRemote}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${f4bRemote}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+
+    // An earlier delivery: Codex's copies in .codex/skills.
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    expect(fs.existsSync(path.join(project, '.codex/skills/alpha/SKILL.md'))).toBe(true);
+    // The member adds files (one nested) to Codex's alpha, edits Codex's beta, and adds to Claude's gamma.
+    const memberFiles = {
+      '.codex/skills/alpha/notes.md': 'member notes\n',
+      '.codex/skills/alpha/ref/deep/mine.md': 'member nested\n',
+      '.claude/skills/gamma/mine.md': 'member gamma\n',
+    };
+    for (const [file, content] of Object.entries(memberFiles)) writeFile(project, file, content);
+    fs.appendFileSync(path.join(project, '.codex/skills/beta/SKILL.md'), 'EDITED\n');
+    fs.appendFileSync(path.join(project, '.claude/skills/gamma/ref/r.md'), 'EDITED\n');
+    // The team removes gamma.
+    fs.rmSync(path.join(seed, 'skills/gamma'), { recursive: true });
+    writeFile(seed, 'skills/.removed', 'gamma\n');
+    git(['add', '-A'], seed);
+    git(['commit', '-q', '-m', 'drop gamma'], seed);
+    git(['push', '-q', f4bRemote, 'HEAD:main'], seed);
+
+    // Antigravity is enabled: Codex's copies move to the shared .agents/skills.
+    const init = await runCLI([...INIT.slice(0, -2), 'agy', '--force'], true);
+    expect(init.code, init.output).toBe(0);
+    const pull = await runCLI(['pull', '--force'], true);
+    expect(pull.code, pull.output).toBe(0);
+    const output = init.output + pull.output;
+
+    // The member's files stay byte for byte; only delivered files went, and only emptied folders.
+    for (const [file, content] of Object.entries(memberFiles)) expect(read(project, file), file).toBe(content);
+    expect(fs.existsSync(path.join(project, '.codex/skills/alpha/SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.codex/skills/alpha/ref/r.md'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.claude/skills/gamma/SKILL.md'))).toBe(false);
+    expect(fs.existsSync(path.join(project, '.claude/skills/gamma/ref'))).toBe(false);
+    // A delivered file the member edited goes with a warning (fork rule 1), with the record's proof.
+    expect(fs.existsSync(path.join(project, '.codex/skills/beta'))).toBe(false);
+    expect(output).toMatch(/Removed \S*\.codex\/skills\/beta: the team version is in \S*\.agents\/skills\/beta now \(local edits discarded\)/);
+    expect(output).toMatch(/Removed \S*\.claude\/skills\/gamma: no longer in the team repo \(local edits discarded\)/);
+    expect(output).toMatch(/Kept \S*\.codex\/skills\/alpha\/notes\.md: it is not teamai's/);
+    expect(read(project, '.agents/skills/beta/SKILL.md')).toMatch(/Team beta\./);
+  }, 240_000);
+
+  it('prepares a new linked worktree offline with pull --prepare-checkout, and says why when it is not ready', async () => {
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'codex hook'], project);
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    // Offline from here: the team remote is unreachable.
+    for (const url of [`${TEAM_URL}.git`, TEAM_URL]) git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`, url], sandbox, { HOME: home, USERPROFILE: home });
+    const worktree = path.join(sandbox, `wt-${path.basename(project)}`);
+    git(['worktree', 'add', '-q', worktree, '-b', `wt-${path.basename(project)}`], project);
+    const prepare = (args: string[] = []): Promise<{ code: number | null; output: string }> => {
+      const saved = project;
+      project = worktree;
+      return runCLI(['pull', '--prepare-checkout', ...args], true).finally(() => { project = saved; });
+    };
+
+    const first = await prepare();
+    expect(first.code, first.output).toBe(0);
+    expect(first.output).toMatch(/is ready/);
+    expect(fs.existsSync(path.join(worktree, '.claude/rules/team-rule.md'))).toBe(true);
+    expect(fs.existsSync(path.join(worktree, '.claude/agents/team-agent.md'))).toBe(true);
+    // A deleted delivered file makes the checkout not ready; the next run repairs it.
+    fs.rmSync(path.join(worktree, '.claude/rules/team-rule.md'));
+    const repaired = await prepare();
+    expect(repaired.code, repaired.output).toBe(0);
+    expect(fs.existsSync(path.join(worktree, '.claude/rules/team-rule.md'))).toBe(true);
+    // Codex without its committed SessionStart hook is not ready, and the reason says so.
+    writeFile(worktree, '.codex/hooks.json', '{"hooks":{}}\n');
+    const noHook = await prepare(['--deadline', '30']);
+    expect(noHook.code, noHook.output).toBe(3);
+    expect(noHook.output).toMatch(/not ready: Codex has no committed teamai SessionStart hook/);
+  }, 240_000);
+
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);
     expect(init.code, init.output).toBe(0);
