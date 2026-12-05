@@ -41,7 +41,25 @@ const notReady = (reason: string): Readiness => ({ ready: false, reason });
  * ready. Read-only; a skill's destination is judged with the record, as
  * delivery judges it.
  */
+/**
+ * Why the team clone cannot be delivered from offline (c12 fork): it is on
+ * another branch than this checkout's config follows (a branch switch that
+ * failed half way), so its files are another team branch's. Null when they agree.
+ */
+async function teamCloneBranchGap(config: LocalConfig): Promise<string | null> {
+  const { createGit } = await import('./utils/git.js');
+  const git = createGit(config.repo.localPath);
+  const read = async (ref: string): Promise<string> => (await git.revparse(['--abbrev-ref', ref]).catch(() => '')).trim();
+  const head = await read('HEAD');
+  const want = config.repo.branch || (await read('origin/HEAD')).replace(/^origin\//, '');
+  if (!want || head === want) return null;
+  return `team-clone-branch: the team clone is on ${head || 'no branch'}, but this checkout follows ${want}; `
+    + 'run `teamai pull` with network access, which puts the clone back on that branch';
+}
+
 export async function checkoutReadiness(config: LocalConfig): Promise<Readiness> {
+  const branchGap = await teamCloneBranchGap(config);
+  if (branchGap) return notReady(branchGap);
   const { deliveringCheckoutRecord, resolveInstructionBlocks, teamDelivery } = await import('./pull.js');
   const record = await deliveringCheckoutRecord(config);
   if (!record) return notReady('no delivery record');
@@ -170,6 +188,9 @@ export async function prepareAndCheck(cwd: string): Promise<Readiness> {
   const config = await detectProjectConfig(cwd);
   if (!config || config.scope !== 'project') return notReady('not-a-project-checkout');
   if (!await fse.pathExists(path.join(config.repo.localPath, '.git'))) return notReady('no-team-clone (run teamai init or ichor team)');
+  // Nothing is written from a clone on another team branch than the config follows.
+  const branchGap = await teamCloneBranchGap(config);
+  if (branchGap) return notReady(branchGap);
   restoreOffline = withoutCredentialHelper();
   try {
     const { createProjectToolRoots } = await import('./project-agent-root.js');

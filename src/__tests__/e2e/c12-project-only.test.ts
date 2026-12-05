@@ -689,6 +689,24 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     }
   }, 300_000);
 
+  it('refuses to prepare offline while the team clone is on another branch than the config, and writes nothing', async () => {
+    // Why: a failed branch switch once left the clone on one team branch and the config on
+    // another, and the offline prepare delivered the other branch's rules (BIC-meta#874, round 3).
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'codex hook'], project);
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    const clone = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'team-repo')).find((dir) => fs.existsSync(path.join(dir, '.git')))!;
+    git(['checkout', '-q', '-b', 'other-team-branch'], clone);
+    const rule = path.join(project, '.claude/rules/team-rule.md');
+    fs.rmSync(rule);
+    const refused = await runCLI(['pull', '--prepare-checkout', '--deadline', '30'], true);
+    expect(refused.code, refused.output).toBe(3);
+    expect(refused.output).toMatch(/not ready: team-clone-branch: the team clone is on other-team-branch/);
+    expect(fs.existsSync(rule)).toBe(false);
+  }, 240_000);
+
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);
     expect(init.code, init.output).toBe(0);

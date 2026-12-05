@@ -1325,6 +1325,38 @@ describe('init', () => {
       expect(askQuestion).not.toHaveBeenCalled();
     });
 
+    it('keeps the member\'s own roles beneath a team assignment on a re-init of the same team', async () => {
+      // Why: a role the team assigns is an overlay; saving it as the member's own would
+      // keep it after the team ends the assignment (BIC-meta#874 re-review).
+      vi.mocked(loadLocalConfigForScope).mockResolvedValue({
+        repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git' },
+        username: 'testuser',
+        scope: 'user',
+        primaryRole: 'thpc',
+        additionalRoles: [],
+        roleAssignment: { source: 'assigned', local: { primaryRole: 'pm', additionalRoles: ['hai'] } },
+      } as never);
+      expect(await savedConfig()).toMatchObject({ primaryRole: 'pm', additionalRoles: ['hai'] });
+    });
+
+    it('does not carry the role or projects to another branch of the same team repo', async () => {
+      // Why: a branch has its own roles and projects manifest (bic-ichor vs bic-argo).
+      vi.mocked(loadLocalConfigForScope).mockResolvedValue({
+        repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git', branch: 'team-a' },
+        username: 'testuser',
+        scope: 'user',
+        primaryRole: 'pm',
+        additionalRoles: ['thpc'],
+        projects: ['billing'],
+      } as never);
+      questionAnswers = ['1'];
+      await init({ repo: 'https://git.woa.com/HyperAI/teamai-test.git', scope: 'user', branch: 'team-b' });
+      const saved = vi.mocked(saveLocalConfig).mock.calls.at(-1)?.[0] as unknown as Record<string, unknown>;
+      expect(saved.primaryRole).not.toBe('pm');
+      expect(saved.additionalRoles).toEqual([]);
+      expect(saved.projects).not.toEqual(['billing']);
+    });
+
     it('takes an explicit --role on a re-init of the same team', async () => {
       vi.mocked(loadLocalConfigForScope).mockResolvedValue({
         repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git' },

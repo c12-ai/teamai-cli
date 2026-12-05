@@ -243,6 +243,48 @@ describe.skipIf(process.platform === 'win32')('teamai init --branch (C12 fork)',
     expect(delivered('after-rename'), after.output).toBe(true);
   }, 120_000);
 
+  /** A remote of its own whose main and branch declare two roles, so an init without --role and without a terminal cannot pick one. */
+  function useRolesRemote(): void {
+    const withRoles = path.join(sandbox, `roles-${Math.random().toString(36).slice(2)}.git`);
+    const work = path.join(sandbox, `roles-work-${Math.random().toString(36).slice(2)}`);
+    git(['clone', '-q', remote, work], sandbox);
+    const roles = ['version: 1', 'roles:', '  - id: dev', '    resources: { knowledge: [], skills: [] }', '  - id: qa', '    resources: { knowledge: [], skills: [] }', ''].join('\n');
+    for (const branch of ['main', BRANCH]) {
+      git(['checkout', '-q', branch], work);
+      writeFile(work, 'manifest/roles.yaml', roles);
+      git(['add', '-A'], work);
+      git(['commit', '-q', '-m', 'roles'], work);
+    }
+    git(['clone', '-q', '--bare', work, withRoles], sandbox);
+    git(['symbolic-ref', 'HEAD', 'refs/heads/main'], withRoles);
+    git(['config', '--global', '--replace-all', `url.${withRoles}.insteadOf`, `${TEAM_URL}.git`], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--add', `url.${withRoles}.insteadOf`, TEAM_URL], sandbox, { HOME: home, USERPROFILE: home });
+    git(['config', '--global', '--unset-all', `url.${remote}.insteadOf`], sandbox, { HOME: home, USERPROFILE: home });
+  }
+
+  it('a branch switch that fails leaves the clone on the branch the config still names', async () => {
+    // Why: a clone on one branch and a config on another made the next offline
+    // prepare deliver the other branch's team files (BIC-meta#874 review, round 3).
+    useRolesRemote();
+    const first = await runCLI(['init', TEAM_URL, '--scope', 'user', '--role', 'qa', '--agent', 'claude', '--force']);
+    expect(first.code, first.output).toBe(0);
+    const failed = await runCLI(['init', TEAM_URL, '--branch', BRANCH, '--scope', 'user', '--agent', 'claude', '--force']);
+    expect(failed.code, failed.output).toBe(1);
+    expect(configYaml()).not.toMatch(/branch:/);
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], teamRepo())).toBe('main');
+    expect(git(['rev-parse', '--abbrev-ref', 'origin/HEAD'], teamRepo())).toBe('origin/main');
+  }, 120_000);
+
+  it('naming the default branch, then leaving --branch out, is the same team: the role stays', async () => {
+    // Why: the effective branch is the same, so nothing the member chose may be asked again.
+    useRolesRemote();
+    const named = await runCLI(['init', TEAM_URL, '--branch', 'main', '--scope', 'user', '--role', 'qa', '--agent', 'claude', '--force']);
+    expect(named.code, named.output).toBe(0);
+    const implicit = await runCLI(['init', TEAM_URL, '--scope', 'user', '--agent', 'claude', '--force']);
+    expect(implicit.code, implicit.output).toBe(0);
+    expect(configYaml()).toMatch(/primaryRole: qa/);
+  }, 120_000);
+
   it('init --branch fails loudly when the branch does not exist', async () => {
     const result = await runCLI(['init', TEAM_URL, '--branch', 'no-such-branch', '--scope', 'user', '--role', 'dev', '--agent', 'claude', '--force']);
     expect(result.code, result.output).toBe(1);
