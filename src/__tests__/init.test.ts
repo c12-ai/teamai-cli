@@ -1298,6 +1298,45 @@ describe('init', () => {
       expect(await savedConfig()).toMatchObject({ excludedSkills: ['alpha'], recallEnabled: false, mrHintEnabled: false });
     });
 
+    // c12 fork: `ichor team` re-runs init with only --agent to add a tool; the member's
+    // chosen role and projects must survive it, and nothing may prompt (no terminal there).
+    it('keeps the member\'s role and projects when the same team is initialized again without --role or --project', async () => {
+      vi.mocked(loadLocalConfigForScope).mockResolvedValue({
+        repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git' },
+        username: 'testuser',
+        scope: 'user',
+        primaryRole: 'pm',
+        additionalRoles: ['thpc'],
+        resourceProfileVersion: 1,
+        projects: ['billing'],
+      } as never);
+      mockLoadProjectsManifest.mockResolvedValueOnce({
+        version: 1,
+        projects: [
+          { id: 'inference', name: 'Inference', description: '', resources: {} },
+          { id: 'billing', name: 'Billing', description: '', resources: {} },
+        ],
+      });
+      questionAnswers = [];
+      const { askQuestion } = await import('../utils/prompt.js');
+      vi.mocked(askQuestion).mockClear();
+
+      expect(await savedConfig()).toMatchObject({ primaryRole: 'pm', additionalRoles: ['thpc'], projects: ['billing'] });
+      expect(askQuestion).not.toHaveBeenCalled();
+    });
+
+    it('takes an explicit --role on a re-init of the same team', async () => {
+      vi.mocked(loadLocalConfigForScope).mockResolvedValue({
+        repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git' },
+        username: 'testuser',
+        scope: 'user',
+        primaryRole: 'pm',
+        additionalRoles: ['thpc'],
+      } as never);
+      await init({ repo: 'https://git.woa.com/HyperAI/teamai-test.git', scope: 'user', role: 'hai' });
+      expect(vi.mocked(saveLocalConfig).mock.calls.at(-1)?.[0]).toMatchObject({ primaryRole: 'hai', additionalRoles: [] });
+    });
+
     describe('re-init that moves the root', () => {
       beforeEach(async () => {
         // The previous root is derived from the team's toolPaths, so a team

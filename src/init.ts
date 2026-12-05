@@ -2114,7 +2114,20 @@ export async function init(options: GlobalOptions & {
   let roleProfile: Awaited<ReturnType<typeof promptForRoleProfile>> | undefined;
   let rolePromptedEarly = false;
   let projectsManifest: ProjectsManifest | null | undefined;
-  if (options.project === undefined) {
+  // A re-init of the same team without --role or --project keeps the member's
+  // role and projects (c12 fork): `ichor team` re-runs init with only --agent to
+  // add a tool, where nothing may prompt and nothing the member chose may change.
+  const sameTeam = carriedConfig?.repo.remote === repoInfo.httpsUrl ? carriedConfig : undefined;
+  if (sameTeam?.primaryRole !== undefined && options.role === undefined) {
+    roleProfile = {
+      primaryRole: sameTeam.primaryRole,
+      additionalRoles: sameTeam.additionalRoles ?? [],
+      ...(sameTeam.resourceProfileVersion !== undefined ? { resourceProfileVersion: sameTeam.resourceProfileVersion } : {}),
+    };
+    rolePromptedEarly = true;
+  }
+  const carriedProjects = options.project === undefined ? sameTeam?.projects : undefined;
+  if (options.project === undefined && carriedProjects === undefined) {
     try {
       projectsManifest = await loadProjectsManifest(localPath);
     } catch (error) {
@@ -2122,7 +2135,7 @@ export async function init(options: GlobalOptions & {
       process.exit(1);
     }
   }
-  if (projectsManifest?.projects.length) {
+  if (projectsManifest?.projects.length && !rolePromptedEarly) {
     rolePromptedEarly = true;
     try {
       roleProfile = await promptForRoleProfile({ localPath }, username, options.role);
@@ -2139,7 +2152,9 @@ export async function init(options: GlobalOptions & {
 
   let resolvedProjects: string[] = [];
   try {
-    resolvedProjects = (await resolveProjectsForInit(localPath, options.project, projectsManifest)).projects ?? [];
+    resolvedProjects = carriedProjects !== undefined
+      ? [...carriedProjects]
+      : (await resolveProjectsForInit(localPath, options.project, projectsManifest)).projects ?? [];
   } catch (error) {
     // A bad --project is a user error on the main init path: fail loudly.
     log.error((error as Error).message);

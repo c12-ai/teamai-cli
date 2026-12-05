@@ -93,7 +93,11 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      lock holder that exited but is not reaped yet (a zombie, Linux `/proc`)
      counts as gone (`isZombie` in `src/update.ts`). Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
-     `lock-held by <holder>`, `deadline`, `not-ready: …`). It refuses
+     `lock-held by <holder>`, `deadline`, `not-ready: …`); exit 4 when every
+     file is delivered but Codex's committed hook is missing or hands it no
+     rules: no delivery repairs that, so the checkout counts as delivered
+     (a Claude session there does not prepare it again), and the project
+     must commit the hook. It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not
      run there; the output names `teamai script run postDeploy`
      (`src/prepare-checkout.ts`).
@@ -195,8 +199,10 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
 11. **A re-init of the same team keeps the member's choices** (excluded
     skills, tag subscriptions, recall and hint opt-outs, usage and co-author
     overrides, workflow and scoring settings, model aliases), so `init
-    --agent <tool>` adds a tool without undoing them. (`memberPreferencesOf`
-    in `src/init.ts`.)
+    --agent <tool>` adds a tool without undoing them. Without `--role` it
+    keeps the member's primary and additional roles, and without `--project`
+    their projects, and prompts for neither. (`memberPreferencesOf` and
+    `sameTeam` in `src/init.ts`.)
 
 ### Dropped at 0.28.1
 
