@@ -128,6 +128,37 @@ describe('channelReadiness codex-hooks in project-only mode (C12 fork)', () => {
     expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe(state);
   });
 
+  // Exit 4 is only for a repository that never committed the integration; a hook the
+  // repository has or had, changed or invalid here, is broken (BIC-meta#874 review, round 3).
+  it.each([
+    ['deleted from the working tree', async (file: string) => { await fse.remove(file); }],
+    ['edited in the working tree', async (file: string) => { await fse.outputJson(file, { hooks: {} }); }],
+  ])('classifies a committed launcher %s as broken', async (_name, change) => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    const file = path.join(project, '.codex', 'hooks.json');
+    await fse.outputJson(file, hooksFile('./.tools/bin/teamai hook-dispatch session-start --tool codex'));
+    commit(project);
+    await change(file);
+    expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe('broken');
+  });
+
+  it('classifies a committed SessionStart that is not a list of groups as broken', async () => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    await fse.outputJson(path.join(project, '.codex', 'hooks.json'), { hooks: { SessionStart: false } });
+    commit(project);
+    expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe('broken');
+  });
+
+  it('classifies a launcher the repository committed and later removed as broken', async () => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    const file = path.join(project, '.codex', 'hooks.json');
+    await fse.outputJson(file, hooksFile('./.tools/bin/teamai hook-dispatch session-start --tool codex'));
+    commit(project);
+    await fse.outputJson(file, hooksFile('python3 .codex/hooks/session.py'));
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'drop teamai'], { cwd: project, stdio: 'ignore' });
+    expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe('broken');
+  });
+
   it('classifies a committed hooks file that is not valid JSON as broken', async () => {
     vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
     await fse.outputFile(path.join(project, '.codex', 'hooks.json'), '{"hooks": {"SessionStart": [\n');

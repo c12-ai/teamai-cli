@@ -434,10 +434,10 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     writeFile(worktree, '.codex/hooks.json', '{"hooks":{}}\n');
     git(['add', '-A'], worktree);
     git(['commit', '-q', '-m', 'drop codex hook'], worktree);
-    // Delivered, but Codex gets no team rules without its committed hook: its own exit code, nothing repaired.
+    // A hook the repository committed and then dropped is broken, not an integration never set up.
     const noHook = await prepare(['--deadline', '30']);
-    expect(noHook.code, noHook.output).toBe(4);
-    expect(noHook.output).toMatch(/is ready except for Codex: Codex has no committed teamai SessionStart hook/);
+    expect(noHook.code, noHook.output).toBe(3);
+    expect(noHook.output).toMatch(/never runs the teamai SessionStart hook on startup/);
   }, 240_000);
 
   it('keeps a recorded shared skill teamai\'s with a member note beside it, honours a tracked built-in skill folder, and retires an unrecorded legacy copy file by file', async () => {
@@ -532,7 +532,7 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     // It names the dispatch but never runs it: a broken hook, not one the project never set up (exit 3, not 4).
     const commented = await prepare(['--deadline', '30']);
     expect(commented.code, commented.output).toBe(3);
-    expect(commented.output).toMatch(/not ready: the committed Codex hooks file is not valid JSON or never runs/);
+    expect(commented.output).toMatch(/not ready: the Codex hooks file the repository commits .* never runs the teamai SessionStart hook/);
     // So is a committed hooks file that is not JSON.
     writeFile(project, '.codex/hooks.json', '{"hooks": {"SessionStart": [\n');
     git(['add', '-A'], project);
@@ -695,6 +695,33 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
       fs.rmSync(path.join(binDir, 'git'), { force: true });
     }
   }, 300_000);
+
+  it('delivers a repository that never committed a Codex hook with exit 4, its own code', async () => {
+    // The fixture commits `.codex/hooks.json` without any teamai entry, ever.
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    const absent = await runCLI(['pull', '--prepare-checkout', '--deadline', '30'], true);
+    expect(absent.code, absent.output).toBe(4);
+    expect(absent.output).toMatch(/is ready except for Codex: Codex has no committed teamai SessionStart hook/);
+  }, 240_000);
+
+  it('refuses to prepare offline while the team clone is on another branch than the config, and writes nothing', async () => {
+    // Why: a failed branch switch once left the clone on one team branch and the config on
+    // another, and the offline prepare delivered the other branch's rules (BIC-meta#874, round 3).
+    writeFile(project, '.codex/hooks.json', '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"teamai hook-dispatch session-start --tool codex"}]}]}}\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'codex hook'], project);
+    expect((await runCLI(INIT, true)).code).toBe(0);
+    expect((await runCLI(['pull', '--force'], true)).code).toBe(0);
+    const clone = fs.readdirSync(path.join(home, '.teamai/projects')).map((slug) => path.join(home, '.teamai/projects', slug, 'team-repo')).find((dir) => fs.existsSync(path.join(dir, '.git')))!;
+    git(['checkout', '-q', '-b', 'other-team-branch'], clone);
+    const rule = path.join(project, '.claude/rules/team-rule.md');
+    fs.rmSync(rule);
+    const refused = await runCLI(['pull', '--prepare-checkout', '--deadline', '30'], true);
+    expect(refused.code, refused.output).toBe(3);
+    expect(refused.output).toMatch(/not ready: team-clone-branch: the team clone is on other-team-branch/);
+    expect(fs.existsSync(rule)).toBe(false);
+  }, 240_000);
 
   it('removes the git hook an earlier run without the variable installed', async () => {
     const init = await runCLI(INIT, false);

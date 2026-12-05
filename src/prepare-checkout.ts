@@ -43,7 +43,25 @@ const notReady = (reason: string): Readiness => ({ ready: false, reason });
  * ready. Read-only; a skill's destination is judged with the record, as
  * delivery judges it.
  */
+/**
+ * Why the team clone cannot be delivered from offline (c12 fork): it is on
+ * another branch than this checkout's config follows (a branch switch that
+ * failed half way), so its files are another team branch's. Null when they agree.
+ */
+async function teamCloneBranchGap(config: LocalConfig): Promise<string | null> {
+  const { createGit } = await import('./utils/git.js');
+  const git = createGit(config.repo.localPath);
+  const read = async (ref: string): Promise<string> => (await git.revparse(['--abbrev-ref', ref]).catch(() => '')).trim();
+  const head = await read('HEAD');
+  const want = config.repo.branch || (await read('origin/HEAD')).replace(/^origin\//, '');
+  if (!want || head === want) return null;
+  return `team-clone-branch: the team clone is on ${head || 'no branch'}, but this checkout follows ${want}; `
+    + 'run `teamai pull` with network access, which puts the clone back on that branch';
+}
+
 export async function checkoutReadiness(config: LocalConfig): Promise<Readiness> {
+  const branchGap = await teamCloneBranchGap(config);
+  if (branchGap) return notReady(branchGap);
   const { deliveringCheckoutRecord, resolveInstructionBlocks, teamDelivery } = await import('./pull.js');
   const record = await deliveringCheckoutRecord(config);
   if (!record) return notReady('no delivery record');
@@ -114,17 +132,19 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
     return notReady(`not-ready: ${missing.length} missing, ${differ.length} differ, ${unrecorded.length} not on the record (first: ${first})`);
   }
   if (enabled.includes('codex') && isProjectOnly(config)) {
-    const { committedSessionHookReadiness } = await import('./instruction-targets.js');
-    const hook = await committedSessionHookReadiness('codex', { teamConfig, localConfig: config });
-    if (hook.state === 'absent') return { ready: true, codexGap: 'Codex has no committed teamai SessionStart hook' };
-    if (hook.state === 'broken') return notReady('the committed Codex hooks file is not valid JSON or never runs the teamai SessionStart hook on startup');
-    // What that hook hands Codex, rendered as the team-rules handler renders it.
-    const { deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
+    // What the hook hands Codex, rendered as the team-rules handler renders it:
+    // checked first, so exit 4 (no hook) is only ever the sole gap.
+    const { committedSessionHookReadiness, deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
     const { teamRulesContext } = await import('./resources/rules.js');
     const text = deliversInstructionsByHook('codex', config.scope) ? await instructionHookTextFor(teamConfig, config, 'codex') : '';
     if ((rules.length > 0 || Object.values(blocks).some(Boolean)) && !text && (await teamRulesContext(teamConfig, config)) === null) {
       return notReady('the Codex SessionStart hook would hand it no team rules or instructions');
     }
+    const hook = await committedSessionHookReadiness('codex', { teamConfig, localConfig: config });
+    if (hook.state === 'broken') {
+      return notReady('the Codex hooks file the repository commits (or once committed) is changed, deleted, not valid JSON, of the wrong shape, or never runs the teamai SessionStart hook on startup');
+    }
+    if (hook.state === 'absent') return { ready: true, codexGap: 'Codex has no committed teamai SessionStart hook' };
   }
   return { ready: true };
 }
@@ -172,6 +192,9 @@ export async function prepareAndCheck(cwd: string): Promise<Readiness> {
   const config = await detectProjectConfig(cwd);
   if (!config || config.scope !== 'project') return notReady('not-a-project-checkout');
   if (!await fse.pathExists(path.join(config.repo.localPath, '.git'))) return notReady('no-team-clone (run teamai init or ichor team)');
+  // Nothing is written from a clone on another team branch than the config follows.
+  const branchGap = await teamCloneBranchGap(config);
+  if (branchGap) return notReady(branchGap);
   restoreOffline = withoutCredentialHelper();
   try {
     const { createProjectToolRoots } = await import('./project-agent-root.js');

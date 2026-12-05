@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import YAML from 'yaml';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1819,10 +1820,20 @@ export async function init(options: GlobalOptions & {
   // `--branch` makes the clone track that branch; a re-init without it after
   // an earlier `--branch` returns the clone to the remote's default branch.
   const teamBranch = options.branch?.trim();
+  // The clone's branch and origin/HEAD before this init moved them (c12 fork):
+  // the branch the carried config follows, and what an init that fails before
+  // saving its config puts back, so clone and config never name two branches.
+  let cloneBefore: { head: string; originHead: string | null } | undefined;
+  let restoreClone: (() => void) | undefined;
   const applyTeamBranch = async (): Promise<void> => {
+    cloneBefore ??= await cloneBranches(localPath);
     if (!teamBranch && !existingLocalConfig?.repo.branch) return;
     const tracked = await trackTeamBranch(localPath, teamBranch);
     log.info(`Tracking team repo branch ${tracked}`);
+    const before = cloneBefore;
+    if (restoreClone || !before?.head || before.head === tracked) return;
+    restoreClone = () => restoreCloneBranches(localPath, before);
+    process.once('exit', restoreClone);
   };
 
   if (await pathExists(localPath)) {
@@ -2117,9 +2128,15 @@ export async function init(options: GlobalOptions & {
   // A re-init of the same team without --role or --project keeps the member's
   // role and projects (c12 fork): `ichor team` re-runs init with only --agent to
   // add a tool, where nothing may prompt and nothing the member chose may change.
-  // The same team means the same repo and branch: a branch has its own roles and projects.
-  const sameTeam = carriedConfig?.repo.remote === repoInfo.httpsUrl && (carriedConfig.repo.branch || undefined) === (teamBranch || undefined)
-    ? carriedConfig : undefined;
+  // The same team means the same repo and branch, both resolved (an implicit
+  // default included): a branch has its own roles and projects.
+  const cloneNow = await cloneBranches(localPath);
+  cloneBefore ??= cloneNow;
+  const carriedBranch = carriedConfig?.repo.branch || cloneBefore.originHead;
+  const targetBranch = teamBranch || cloneNow.originHead;
+  const sameBranch = (carriedConfig?.repo.branch || undefined) === (teamBranch || undefined) // both explicit, or both the default
+    || (carriedBranch !== null && carriedBranch === targetBranch);
+  const sameTeam = carriedConfig?.repo.remote === repoInfo.httpsUrl && sameBranch ? carriedConfig : undefined;
   // The member's own roles, beneath any the team assigns (an overlay, never saved as theirs).
   const ownRoles = sameTeam?.roleAssignment?.local ?? sameTeam;
   if (ownRoles?.primaryRole !== undefined && options.role === undefined) {
@@ -2398,6 +2415,8 @@ export async function init(options: GlobalOptions & {
   if (scope !== 'project') await ensureDir(getTeamaiHomeDir());
   await settleModeSwitch(existingLocalConfig, localConfig, () =>
     scope === 'project' ? saveLocalConfigForScope(localConfig, scope, projectRoot) : saveLocalConfig(localConfig));
+  // The config names the clone's branch now: nothing to put back.
+  if (restoreClone) process.removeListener('exit', restoreClone);
 
   if (scope === 'project') {
     log.success(`Local config saved to ${teamaiHome}/config.yaml`);
@@ -2522,4 +2541,30 @@ const MEMBER_PREFERENCE_KEYS = [
 
 function memberPreferencesOf(config: LocalConfig): Partial<LocalConfig> {
   return Object.fromEntries(MEMBER_PREFERENCE_KEYS.filter((key) => config[key] !== undefined).map((key) => [key, config[key]]));
+}
+
+/** The team clone's checked-out branch and the branch origin/HEAD names (c12 fork); empty or null where unknown. */
+async function cloneBranches(localPath: string): Promise<{ head: string; originHead: string | null }> {
+  const { createGit } = await import('./utils/git.js');
+  const read = async (ref: string): Promise<string> => {
+    try {
+      return String(await createGit(localPath).revparse(['--abbrev-ref', ref]) ?? '').trim();
+    } catch {
+      return '';
+    }
+  };
+  const origin = await read('origin/HEAD');
+  return { head: await read('HEAD'), originHead: origin.startsWith('origin/') ? origin.slice('origin/'.length) : null };
+}
+
+/** Put the clone back on the branch and origin/HEAD it had (synchronous: it runs on process exit). */
+function restoreCloneBranches(localPath: string, before: { head: string; originHead: string | null }): void {
+  try {
+    execFileSync('git', ['-C', localPath, 'checkout', '-q', before.head], { stdio: 'ignore' });
+    if (before.originHead) {
+      execFileSync('git', ['-C', localPath, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${before.originHead}`], { stdio: 'ignore' });
+    }
+  } catch {
+    // Best effort: offline preparation refuses a clone on another branch than the config.
+  }
 }
