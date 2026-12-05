@@ -16,9 +16,16 @@ import type { LocalConfig } from './types.js';
 import { isZombie, pidNamespace } from './update.js';
 
 export const NOT_READY_EXIT_CODE = 3;
+/** Every file is delivered, but Codex's committed hook cannot hand it the team's rules: the project must commit one. */
+export const CODEX_HOOK_MISSING_EXIT_CODE = 4;
 export const DEFAULT_PREPARE_DEADLINE_MS = 90_000;
 
-export type Readiness = { ready: true } | { ready: false; reason: string };
+/**
+ * `codexGap`: the files are delivered, but Codex's rules reach it only
+ * through a hook the project commits, and that hook is missing or hands it
+ * nothing. No delivery can repair it, so the checkout counts as delivered.
+ */
+export type Readiness = { ready: true; codexGap?: string } | { ready: false; reason: string };
 
 const notReady = (reason: string): Readiness => ({ ready: false, reason });
 
@@ -107,14 +114,14 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
   if (enabled.includes('codex') && isProjectOnly(config)) {
     const { committedSessionHookReadiness } = await import('./instruction-targets.js');
     if (!(await committedSessionHookReadiness('codex', { teamConfig, localConfig: config })).ready) {
-      return notReady('Codex has no committed teamai SessionStart hook');
+      return { ready: true, codexGap: 'Codex has no committed teamai SessionStart hook' };
     }
     // What that hook hands Codex, rendered as the team-rules handler renders it.
     const { deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
     const { teamRulesContext } = await import('./resources/rules.js');
     const text = deliversInstructionsByHook('codex', config.scope) ? await instructionHookTextFor(teamConfig, config, 'codex') : '';
     if ((rules.length > 0 || Object.values(blocks).some(Boolean)) && !text && (await teamRulesContext(teamConfig, config)) === null) {
-      return notReady('the Codex SessionStart hook would hand it no team rules or instructions');
+      return { ready: true, codexGap: 'the Codex SessionStart hook would hand it no team rules or instructions' };
     }
   }
   return { ready: true };
@@ -383,6 +390,11 @@ export async function prepareCheckoutChecked(options: { cwd?: string } = {}): Pr
   }
   if (config && (await loadTeamConfig(config.repo.localPath))?.scripts?.postDeploy) {
     process.stderr.write(`teamai: scripts.postDeploy was not run offline; run \`teamai script run postDeploy\` in ${cwd} if this checkout needs it\n`);
+  }
+  if (readiness.codexGap !== undefined) {
+    process.stderr.write(`teamai: ${cwd} is ready except for Codex: ${readiness.codexGap}, so Codex sessions here get no team rules. `
+      + 'Commit a SessionStart hook in .codex/hooks.json that runs `teamai hook-dispatch session-start --tool codex` through the project\'s teamai launcher.\n');
+    return CODEX_HOOK_MISSING_EXIT_CODE;
   }
   process.stdout.write(`teamai: ${cwd} is ready\n`);
   return 0;
