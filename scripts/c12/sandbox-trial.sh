@@ -7,8 +7,9 @@
 #   3. a second install and uninstall leave the member's files as they are
 #   4. a user-scope install puts no git hook in the project repo
 #   5. `init --branch` tracks a non-default team branch (checkout, config, pull)
-#   6. project-only mode replaces a same-named symlink (even dangling) with the
-#      team version, never writing through it, and warns
+#   6. project-only mode replaces a same-named untracked symlink (even
+#      dangling) with the team version, never writing through it, and warns;
+#      a skill the project tracks stays as it is, with one warning
 #   7. a renamed team branch: pull names the fix, `init --branch <new>` follows it
 # Usage: scripts/c12/sandbox-trial.sh [empty-sandbox-dir]
 # Nothing outside the sandbox is written; no network remote is used.
@@ -194,20 +195,22 @@ PROJECT_C="$SANDBOX/project-c"
 mkdir -p "$PROJECT_C/.agents/skills/tdd" "$PROJECT_C/.claude/skills" "$PROJECT_C/.claude/rules"
 printf -- '---\nname: tdd\ndescription: Project\n---\nPROJECT copy of tdd.\n' > "$PROJECT_C/.agents/skills/tdd/SKILL.md"
 ln -s ../../.agents/skills/tdd "$PROJECT_C/.claude/skills/tdd"
-ln -s ../../no-such-skill "$PROJECT_C/.claude/skills/grill-me"
 cp "$TEAM_SRC/rules/team-rule.md" "$PROJECT_C/.claude/rules/team-rule.md"
 git -C "$PROJECT_C" init -q
 git -C "$PROJECT_C" add -A
 git -C "$PROJECT_C" commit -q -m "project with linked skills"
+# The member's own dangling link, not tracked.
+ln -s ../../no-such-skill "$PROJECT_C/.claude/skills/grill-me"
 cd "$PROJECT_C"
 TEAMAI_PROJECT_ONLY=1 run po-init init "$TEAM_URL" --provider git --agent claude
 TEAMAI_PROJECT_ONLY=1 run po-pull pull --force
 echo "== project-only: the project's symlinks and tracked files =="
 check "team-only skill delivered (positive control)" test -f "$PROJECT_C/.claude/skills/team-only/SKILL.md"
-check "linked skill is now the team directory, not a symlink" test ! -L "$PROJECT_C/.claude/skills/tdd" -a -f "$PROJECT_C/.claude/skills/tdd/SKILL.md"
-check "dangling skill symlink replaced" test ! -L "$PROJECT_C/.claude/skills/grill-me" -a -f "$PROJECT_C/.claude/skills/grill-me/SKILL.md"
+check "a skill link the project tracks stays a link" test -L "$PROJECT_C/.claude/skills/tdd"
+check "pull names the tracked skill it kept" grep -q "Kept .*\.claude/skills/tdd: this repository tracks a skill named tdd" "$SANDBOX/logs/po-init.log" "$SANDBOX/logs/po-pull.log"
+check "untracked dangling skill symlink replaced" test ! -L "$PROJECT_C/.claude/skills/grill-me" -a -f "$PROJECT_C/.claude/skills/grill-me/SKILL.md"
 check "the link target was not written through" grep -q "PROJECT copy of tdd" "$PROJECT_C/.agents/skills/tdd/SKILL.md"
-check "pull names each replaced project entry" grep -q "Replaced .*(a symlink)" "$SANDBOX/logs/po-init.log" "$SANDBOX/logs/po-pull.log"
+check "pull names the replaced untracked link" grep -q "Replaced .*grill-me (a symlink)" "$SANDBOX/logs/po-init.log" "$SANDBOX/logs/po-pull.log"
 TEAMAI_PROJECT_ONLY=1 run po-uninstall uninstall --force
 check "uninstall removes the delivered copies" test ! -e "$PROJECT_C/.claude/skills/team-only"
 check "uninstall leaves the project's own .agents skill" grep -q "PROJECT copy of tdd" "$PROJECT_C/.agents/skills/tdd/SKILL.md"

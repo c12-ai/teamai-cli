@@ -171,6 +171,38 @@ async function nextHashes(previous: DeliveredHashes, item: ResourceItem, target:
 }
 
 /**
+ * Whether the skill directory `dest` already holds the team version of `item`
+ * as pull writes it: every team file a regular file with those bytes, and no
+ * recorded file the team dropped. Pull then writes nothing there, so an
+ * unchanged copy keeps its inode and mtime (c12 fork). Read-only.
+ */
+export async function holdsTeamVersion(previous: DeliveredHashes | undefined, item: ResourceItem, dest: string): Promise<boolean> {
+  for (const [file, hash] of await nextHashes(previous ?? {}, item, { tool: '', dest })) {
+    if (hash === null) return false;
+    const stat = await fse.lstat(file).catch(() => null);
+    if (!stat?.isFile() || await fileHash(file) !== hash) return false;
+  }
+  // CONTRIBUTORS files are not recorded, but pull copies them, at any depth: compare them too.
+  for (const file of await listFilesRecursive(item.sourcePath)) {
+    if (path.basename(file) !== CONTRIBUTORS_FILE) continue;
+    if (await fileHash(path.join(item.sourcePath, file)) !== await fileHash(path.join(dest, file))) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the record names each file pull writes for `item` at `dest`, with
+ * the hash it writes (c12 fork): the evidence a later edit or retirement of
+ * any one of them is judged by. CONTRIBUTORS is never recorded. Read-only.
+ */
+export async function recordsTeamVersion(previous: DeliveredHashes, item: ResourceItem, dest: string): Promise<boolean> {
+  for (const [file, hash] of await nextHashes(previous, item, { tool: '', dest })) {
+    if (hash === null || previous[file] !== hash) return false;
+  }
+  return true;
+}
+
+/**
  * Whether the skill directory `dest` is still exactly what pull last wrote
  * there: every recorded file unchanged, and no other file but CONTRIBUTORS.
  * Such a copy is never an edit, whatever the team changed since. Read-only.
@@ -609,6 +641,84 @@ async function clearForTeamVersion(item: ResourceItem, dest: string): Promise<vo
 export function removesEditedCopy(dest: string, scopeLabel?: string): true {
   warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}Removed ${dest}: no longer in the team repo (local edits discarded)`);
   return true;
+}
+
+/**
+ * Remove a skill copy teamai no longer delivers at `dir`, file by file (c12
+ * fork): each file teamai delivered (on `previous`, or a version in the team
+ * history `origin` names) goes, an edited one too with one warning (rule 1);
+ * a file the member added, a link, or a file of unknown provenance stays,
+ * named once; then only the folders left empty go. Returns whether `dir` is gone.
+ */
+/**
+ * What `removeDeliveredSkillFiles` did: `gone`, the copy is removed; `left`,
+ * teamai's files went and the member's stay; `kept`, a copy with an edited
+ * file stayed whole (`keepEdited`), so its record must stay too: a later
+ * sweep tells the edit from the team's files only by it.
+ */
+export type SkillCopyRemoval = 'gone' | 'left' | 'kept';
+
+export async function removeDeliveredSkillFiles(
+  previous: DeliveredHashes | undefined, dir: string, origin: CopyOrigin, teamRelPath: string, scopeLabel?: string, movedTo?: string,
+  /** A sweep of a skill the team still has, only no longer selected here: a copy with an edited file stays whole (so it can be pushed, #1020), with this line. */
+  keepEdited?: string,
+  /** The team's current versions of the skill: a file with the bytes one of them delivers is teamai's too. */
+  sources: readonly string[] = [],
+): Promise<SkillCopyRemoval> {
+  const found = await teamaiSkillFiles(previous, dir, origin);
+  const teamais = [...found.teamais];
+  const members: string[] = [];
+  for (const file of found.members) {
+    (await matchesTeamSource(dir, file, sources) ? teamais : members).push(file);
+  }
+  const edited: string[] = [];
+  for (const file of teamais) {
+    if (previous?.[file] !== undefined && !await recordedUnchanged(previous, file)) edited.push(file);
+  }
+  if (edited.length > 0 && keepEdited !== undefined) {
+    warnOnce(keepEdited);
+    return 'kept';
+  }
+  if (edited.length > 0) {
+    if (movedTo === undefined) removesEditedCopy(dir, scopeLabel);
+    else warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}Removed ${dir}: the team version is in ${movedTo} now (local edits discarded)`);
+  }
+  for (const file of teamais) await fse.remove(file);
+  // One line per copy: a member's own .git can hold thousands of files.
+  if (members.length === 1) {
+    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}${describeMembersDirLeft(members[0], `${teamRelPath}/${path.relative(dir, members[0]).split(path.sep).join('/')}`, 'pull')}`);
+  } else if (members.length > 1) {
+    warnOnce(`${scopeLabel ? `[${scopeLabel}] ` : ''}Kept ${members.length} files in ${dir} that are not teamai's (first: ${path.relative(dir, members[0])}), so pull left them and the folder.`);
+  }
+  const { pruneEmptyDirs } = await import('../utils/fs.js');
+  await pruneEmptyDirs(dir);
+  return await fse.pathExists(dir) ? 'left' : 'gone';
+}
+
+/** Whether teamai can prove any file of the skill copy `dir` its own (record, team history or a current team version). Read-only. */
+export async function holdsTeamaiSkillFiles(previous: DeliveredHashes | undefined, dir: string, origin: CopyOrigin, sources: readonly string[] = []): Promise<boolean> {
+  const found = await teamaiSkillFiles(previous, dir, origin);
+  if (found.teamais.length > 0) return true;
+  for (const file of found.members) if (await matchesTeamSource(dir, file, sources)) return true;
+  return false;
+}
+
+/** Whether `file` in skill copy `dir` holds the bytes pull writes from the same file of one of `sources`. */
+async function matchesTeamSource(dir: string, file: string, sources: readonly string[]): Promise<boolean> {
+  const stat = await fse.lstat(file).catch(() => null);
+  if (!stat?.isFile()) return false;
+  const rel = path.relative(dir, file);
+  const hash = await fileHash(file);
+  for (const source of sources) {
+    const teamFile = path.join(source, rel);
+    if (!await fse.pathExists(teamFile)) continue;
+    if (path.basename(rel) === SKILL_MD && path.dirname(rel) === '.') {
+      const { withSkillFrontmatter } = await import('./skills.js');
+      if (contentHash(withSkillFrontmatter(await fse.readFile(teamFile, 'utf-8'), path.basename(source))) === hash) return true;
+    }
+    if (await fileHash(teamFile) === hash) return true;
+  }
+  return false;
 }
 
 /**

@@ -686,6 +686,14 @@ export const DEFAULT_TOOL_PATHS = {
     agents: '.agents/agents',
     userScope: { skills: '.config/muse/skills', settings: '.config/muse/settings.json', agents: '.config/muse/agents' },
   },
+  // Antigravity (Google, binary `agy`; also the Antigravity app and IDE)
+  // reads a project's skills from <root>/.agents/skills and the user's from
+  // ~/.gemini/config/skills. Skills only (c12 fork): upstream #1548 also
+  // delivers rules, agents, MCP and hooks, which stay off here.
+  agy: {
+    skills: '.agents/skills',
+    userScope: { skills: '.gemini/config/skills' },
+  },
 } satisfies Record<string, z.infer<typeof ToolPathsSchema>>;
 
 /** A built-in tool. Custom tools in a team's `toolPaths` stay plain strings. */

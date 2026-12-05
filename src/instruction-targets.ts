@@ -9,7 +9,7 @@ import { hookAdapterDir, installOf, locate, ownOf, writable, type FilePlace, typ
 import {
   opencodeContextReference, opencodeV1ClaudeFile, readOpencodeInstructionList, reconcileOpencodeInstructions,
 } from './resources/opencode-config.js';
-import { gitUntracked } from './git-exclude.js';
+import { gitTracks, gitUntracked } from './git-exclude.js';
 import { TEAMAI_CONTEXT_RULE_NAME } from './builtin-rules.js';
 import {
   isAgentExcluded,
@@ -296,7 +296,7 @@ function hooksFileOf(tool: string, context: { teamConfig: TeamaiConfig; localCon
  * registers a SessionStart command that dispatches teamai's session-start for
  * `tool`. The file is only read.
  */
-async function committedSessionHookReadiness(
+export async function committedSessionHookReadiness(
   tool: string,
   context: { teamConfig: TeamaiConfig; localConfig: LocalConfig },
 ): Promise<{ ready: boolean; fix: string }> {
@@ -305,12 +305,31 @@ async function committedSessionHookReadiness(
   const read = file === undefined ? undefined : await readJsonObject(file);
   const hooks = read?.kind === 'ok' ? read.value.hooks : undefined;
   const groups = typeof hooks === 'object' && hooks !== null ? (hooks as { SessionStart?: unknown }).SessionStart : undefined;
-  const dispatch = new RegExp(`\\bhook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`);
-  const ready = Array.isArray(groups) && groups.some((group: unknown) => {
-    const entries = typeof group === 'object' && group !== null ? (group as { hooks?: unknown }).hooks : undefined;
-    return Array.isArray(entries) && entries.some((entry: unknown) =>
-      dispatch.test(typeof entry === 'object' && entry !== null ? String((entry as { command?: unknown }).command ?? '') : ''));
+  // A teamai launcher run as a command (c12 fork): not text an `echo` prints.
+  const dispatch = new RegExp(`(?:^|[\\s;&|(/"'])teamai["']?\\s+hook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`);
+  const printed = /^\s*(?:#|echo|printf|true|:)(?:\s|$)/;
+  // A group that fires on a new session: no matcher, or one that matches `startup`.
+  const onStartup = (matcher: unknown): boolean => {
+    if (matcher === undefined || matcher === '' || matcher === '*') return true;
+    try {
+      return typeof matcher === 'string' && new RegExp(matcher).test('startup');
+    } catch {
+      return false;
+    }
+  };
+  const runs = Array.isArray(groups) && groups.some((group: unknown) => {
+    if (typeof group !== 'object' || group === null || !onStartup((group as { matcher?: unknown }).matcher)) return false;
+    const entries = (group as { hooks?: unknown }).hooks;
+    return Array.isArray(entries) && entries.some((entry: unknown) => {
+      if (typeof entry !== 'object' || entry === null || (entry as { type?: unknown }).type !== 'command') return false;
+      // Judged line by line, with a trailing comment cut off: a launcher commented out on its own line does not run.
+      return String((entry as { command?: unknown }).command ?? '').split(/\r?\n/)
+        .map((line) => line.replace(/(?:^|\s)#.*$/, ''))
+        .some((line) => dispatch.test(line) && !printed.test(line));
+    });
   });
+  // Committed: the project's own file, which every checkout of it has (an untracked one is one member's).
+  const ready = runs && file !== undefined && (await gitTracks(file)).kind === 'tracked';
   return {
     ready,
     fix: `${file ?? `${tool}'s project hooks file`} registers no teamai SessionStart hook for ${tool}, so ${tool} sessions get no team `

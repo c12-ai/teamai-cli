@@ -2332,6 +2332,13 @@ export async function init(options: GlobalOptions & {
   // this config, and is never written to disk.
   await refreshRoleAssignment(localConfig);
 
+  // A re-init of the same team keeps the member's own per-machine choices
+  // (c12 fork): `ichor team` re-runs init to add a tool, and losing an
+  // excluded skill or a recall opt-out there would undo the member's decision.
+  if (carriedConfig && carriedConfig.repo.remote === localConfig.repo.remote) {
+    Object.assign(localConfig, memberPreferencesOf(carriedConfig));
+  }
+
   // Projects were resolved before member registration so both records agree.
   localConfig.projects = resolvedProjects;
 
@@ -2485,4 +2492,15 @@ export async function init(options: GlobalOptions & {
 
   // Close the readline singleton so the process can exit cleanly.
   closePrompt();
+}
+
+/** The per-machine choices a member makes after joining, which a re-init of the same team keeps (c12 fork). */
+const MEMBER_PREFERENCE_KEYS = [
+  'updatePolicy', 'subscribedTags', 'excludedSkills', 'recallEnabled', 'gitExcludeEnabled', 'contributeHintEnabled',
+  'mrHintEnabled', 'usageReportEnabled', 'coAuthorEnabled', 'autoCompactTokens', 'codexTrustEnabled', 'workflows',
+  'modelAliases', 'scoring',
+] as const satisfies readonly (keyof LocalConfig)[];
+
+function memberPreferencesOf(config: LocalConfig): Partial<LocalConfig> {
+  return Object.fromEntries(MEMBER_PREFERENCE_KEYS.filter((key) => config[key] !== undefined).map((key) => [key, config[key]]));
 }

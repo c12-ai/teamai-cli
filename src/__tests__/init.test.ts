@@ -1283,6 +1283,21 @@ describe('init', () => {
       expect(await savedConfig()).toMatchObject({ toolRoots: { claude: relocated } });
     });
 
+    // c12 fork: `ichor team` re-runs init to add a tool; the member's choices must survive it.
+    it('keeps the member\'s preferences when the same team is initialized again', async () => {
+      vi.mocked(loadLocalConfigForScope).mockResolvedValue({
+        repo: { localPath: localPath, remote: 'https://git.woa.com/HyperAI/teamai-test.git' },
+        username: 'testuser',
+        scope: 'user',
+        additionalRoles: [],
+        excludedSkills: ['alpha'],
+        recallEnabled: false,
+        mrHintEnabled: false,
+      } as never);
+
+      expect(await savedConfig()).toMatchObject({ excludedSkills: ['alpha'], recallEnabled: false, mrHintEnabled: false });
+    });
+
     describe('re-init that moves the root', () => {
       beforeEach(async () => {
         // The previous root is derived from the team's toolPaths, so a team

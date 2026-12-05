@@ -15,7 +15,7 @@ import { pendingLearningsDir } from './utils/pending-learnings.js';
 import { indexableLearningsRoots } from './utils/learnings-roots.js';
 import { log, spinner } from './utils/logger.js';
 import { DetachedRecoveryError, transitionTeamRepo, teamRefBlocker, teamRefNotice, removedTeamResources, type RemovedTeamResources } from './team-ref.js';
-import { pathExists, readJson, writeJson, remove, listFiles, listDirs, listFilesRecursive, readFileSafe, dirContentEqual, hasVcsMetadataRecursive } from './utils/fs.js';
+import { pathExists, readJson, writeJson, remove, listFiles, listDirs, listFilesRecursive, readFileSafe, hasVcsMetadataRecursive } from './utils/fs.js';
 import { reconcilePlacementRecords } from './utils/pending-push.js';
 import {
   applyInstructionPlan, channelReadiness, holdsInstructionBlocks, hookLimitProblem, instructionHookChannelInstallable, instructionHookText,
@@ -37,7 +37,7 @@ import { placesOf, placesRecordOf, placesUnmoved, recordPlaces, type PlacesRecor
 import { flatStemsOfRemoved, ruleFileExtensionForTool, ruleFormatForTool, ruleStemsForTool } from './resources/rule-format.js';
 import { AGENT_FILE_EXTENSIONS } from './resources/agent-format.js';
 import {
-  deliveredSkillFiles, describeMembersDirLeft, forgetDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, removesEditedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
+  deliveredSkillFiles, describeMembersDirLeft, forgetDelivered, holdsTeamaiSkillFiles, isLink, judgeCopy, judgeRemoval, keepsTrackedCopy, removeDeliveredSkillFiles, removesEditedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
   type DeliveredHashes, type DeliveryLedger,
 } from './resources/delivered-copies.js';
 import { BUILTIN_SKILL_NAMES } from './builtin-skills.js';
@@ -321,49 +321,6 @@ async function usageReportDisabled(scope: LocalConfig): Promise<boolean> {
 // Deployment adds a CONTRIBUTORS file that the team source may not have; ignore it
 // when checking whether a deployed skill still matches its source (same file as
 // resources/skills.ts and pre-push-sync.ts use for modification detection).
-const CONTRIBUTORS_FILE = 'CONTRIBUTORS';
-
-/**
- * Data-safety gate for deleting a deployed skill during cleanup. A deployed skill
- * is safe to remove only when its content matches its team-repo source exactly
- * (ignoring the deployment-added CONTRIBUTORS file). That means:
- *   - every team file is present and unchanged (no local edits), AND
- *   - there are NO extra files (no unpushed work like a user's own scripts).
- * `dirContentEqual` enforces both directions (same file set + same content), which
- * is what protects unpushed files — a team-subset check would wrongly ignore them.
- * `ensureSkillFrontmatter` is idempotent for a source that already has complete
- * frontmatter (the normal case), so a cleanly-deployed skill compares equal.
- * If the source is unknown/missing (can't verify) or anything differs, it is NOT
- * safe: keep it and let the caller warn. Prevents silent loss of uncommitted work.
- *
- * Known conservative edge: if a team source skill lacks frontmatter, deploy
- * injects it, so the deployed copy never compares equal and the skill is kept
- * rather than auto-pruned. That errs on the safe side (no data loss); the user
- * can delete it manually. Real team skills carry frontmatter, so this is rare.
- *
- * Local VCS metadata: a deployed skill that contains its own version-control
- * directory (`.git`/`.hg`/`.svn`) is ALWAYS kept. `dirContentEqual` skips these
- * (see IGNORED_NAMES), so a byte-identical working tree can still hide unpushed
- * commits, stashes, or reflog history inside `.git` — deleting the dir would lose
- * them silently. Their presence can't be proven safe by a file compare, so keep.
- */
-async function skillSafeToRemove(deployedDir: string, source: string | undefined): Promise<boolean> {
-  if (!source || !await pathExists(source)) return false;
-  // Recursive: a git repo nested anywhere under the skill (e.g. scripts/.git)
-  // can hide stashes/unpushed history too, and dirContentEqual skips every .git.
-  if (await hasVcsMetadataRecursive(deployedDir)) return false;
-  // The compare does not see links, and a link inside is the member's (#993).
-  if (await holdsNonRegular(deployedDir)) return false;
-  return dirContentEqual(deployedDir, source, [CONTRIBUTORS_FILE]);
-}
-
-/** `skillSafeToRemove` against each source a copy may come from: safe when one of them proves it. */
-async function safeToRemoveAgainstAny(deployedDir: string, sources: readonly string[] | undefined): Promise<boolean> {
-  for (const source of sources ?? []) {
-    if (await skillSafeToRemove(deployedDir, source)) return true;
-  }
-  return false;
-}
 
 export async function cleanupInactiveNamespaceSkills(
   teamConfig: TeamaiConfig,
@@ -383,7 +340,8 @@ export async function cleanupInactiveNamespaceSkills(
     if (skillsDir === null) continue;
     if (tool === CODEX_TOOL) {
       const swept = (name: string): boolean => !retainedSkillNames.has(name) && inactiveSkillNames.has(name);
-      for (const name of await sweepSharedSkillCopies(localConfig, swept, ledger, installScopeName(localConfig.scope))) removed.add(name);
+      const keep = keptSkillLine(installScopeName(localConfig.scope), CODEX_TOOL, (name) => inactiveSkillSources?.get(name));
+      for (const name of await sweepSharedSkillCopies(localConfig, swept, ledger, installScopeName(localConfig.scope), keep)) removed.add(name);
     }
     if (!await pathExists(skillsDir) || !(await stat(skillsDir)).isDirectory()) continue;
 
@@ -400,20 +358,35 @@ export async function cleanupInactiveNamespaceSkills(
       // files (e.g. scripts) in the deployed dir, deleting would silently lose
       // that work — so keep it and warn instead. If we cannot locate the source
       // to compare against, err on the side of NOT deleting.
-      if (!await skillSafeToRemove(localSkillDir, inactiveSkillSources?.get(skillName))) {
-        // Step 3b judges the same copy again: say it once (#1020).
-        warnOnce(`[${installScopeName(localConfig.scope)}] Kept skill "${skillName}" (${tool}): it has local changes or unpushed files not in the team repo (or could not be verified). Push or back them up, then delete it manually.`);
-        continue;
-      }
+      // teamai's files go, edited ones too, file by file; the member's stay (c12 fork, rule 1).
       if (await keepsTrackedCopy(localSkillDir)) continue;
       if (!await mayDeleteSkillCopy(localConfig, localSkillDir)) continue;
-
-      await remove(localSkillDir);
-      removed.add(skillName);
+      const origin = skillOrigin(localConfig.repo.localPath, skillName);
+      const keep = keptSkillLine(installScopeName(localConfig.scope), tool, (name) => inactiveSkillSources?.get(name));
+      const result = await removeDeliveredSkillFiles(ledger?.previous, localSkillDir, origin, `skills/${skillName}`, installScopeName(localConfig.scope), undefined, keep.line(skillName), keep.sources(skillName));
+      if (result === 'kept') continue;
+      if (ledger) forgetDelivered(ledger.hashes, localSkillDir);
+      if (result === 'gone') removed.add(skillName);
       log.debug(`[${installScopeName(localConfig.scope)}] Removed inactive role-scoped skill ${skillName} from ${tool}`);
     }
   }
   return removed;
+}
+
+/** How a selection sweep keeps an edited copy of a skill the team still has whole (upstream #1020): its line, and the team's versions. */
+interface SelectionKeep {
+  line: (name: string) => string;
+  sources: (name: string) => string[];
+}
+
+function keptSkillLine(scopeLabel: string, tool: string, source: (name: string) => string | readonly string[] | undefined): SelectionKeep {
+  return {
+    line: (name) => `[${scopeLabel}] Kept skill "${name}" (${tool}): it has local changes or unpushed files not in the team repo (or could not be verified). Push or back them up, then delete it manually.`,
+    sources: (name) => {
+      const found = source(name);
+      return found === undefined ? [] : typeof found === 'string' ? [found] : [...found];
+    },
+  };
 }
 
 /**
@@ -429,23 +402,24 @@ async function sweepSharedSkillCopies(
   swept: (name: string) => boolean,
   ledger: DeliveryLedger | undefined,
   scopeLabel: string,
+  /** A sweep of skills the team still has (a selection change): how an edited copy stays whole. Absent for a team removal. */
+  keep?: SelectionKeep,
 ): Promise<string[]> {
   const sharedDir = path.join(resolveToolBaseDir(CODEX_TOOL, localConfig), SHARED_AGENT_SKILLS_PATH);
   const removed: string[] = [];
   for (const name of await listDirs(sharedDir)) {
     if (BUILTIN_SKILL_NAMES.has(name) || !swept(name)) continue;
     const dir = path.join(sharedDir, name);
-    const removal = await judgeRemoval(ledger?.previous, dir, skillOrigin(localConfig.repo.localPath, name), ledger?.otherRecords);
-    // A copy the member changed goes too (c12 fork).
-    if (removal === 'edited') removesEditedCopy(dir, scopeLabel);
-    if (removal === 'notTeamais') {
-      warnOnce(`[${scopeLabel}] ${describeMembersDirLeft(dir, `skills/${name}`, 'pull')}`);
-      continue;
-    }
+    const origin = skillOrigin(localConfig.repo.localPath, name);
     if (await keepsTrackedCopy(dir)) continue;
     if (!await mayDeleteSkillCopy(localConfig, dir)) continue;
-    await remove(dir);
+    // teamai's files go, each on the record's or the team history's proof, edited
+    // recorded ones too (c12 fork) unless the team still has the skill;
+    // anything else stays, and so does its folder.
+    const result = await removeDeliveredSkillFiles(ledger?.previous, dir, origin, `skills/${name}`, scopeLabel, undefined, keep?.line(name), keep?.sources(name) ?? []);
+    if (result === 'kept') continue;
     if (ledger) forgetDelivered(ledger.hashes, dir);
+    if (result !== 'gone') continue;
     removed.push(name);
     log.debug(`[${scopeLabel}] Removed skill ${name} from ${SHARED_AGENT_SKILLS_PATH}: no longer delivered here`);
   }
@@ -711,15 +685,20 @@ async function cleanupTombstonedResources(
               : type === 'skills' ? skillOrigin(localConfig.repo.localPath, name)
                 : undefined;
           const removal = await judgeRemoval(ledger.previous, localPath, origin, ledger.otherRecords);
-          // A copy the member changed goes too (c12 fork).
-          if (removal === 'edited') removesEditedCopy(localPath, scopeLabel);
-          if (removal === 'notTeamais') {
+          // A copy the member changed goes too (c12 fork); a skill's file the member added stays.
+          if (removal === 'edited' && type !== 'skills') removesEditedCopy(localPath, scopeLabel);
+          // A skill directory whose provenance is mixed is judged file by file
+          // below: teamai's proven files go, the rest stays (c12 fork).
+          const fileWise = type === 'skills' && origin !== undefined && !await isLink(localPath)
+            && await holdsTeamaiSkillFiles(ledger.previous, localPath, origin);
+          if (removal === 'notTeamais' && !fileWise) {
             log.warn(`[${scopeLabel}] ${describeMembersDirLeft(localPath, type === 'rules' ? `rules/${name}.md` : `${type}/${name}`, 'pull')}`);
             continue;
           }
           if (await keepsTrackedCopy(localPath)) continue;
           if (type === 'skills' && !await mayDeleteSkillCopy(localConfig, localPath)) continue;
-          await remove(localPath);
+          if (type === 'skills' && origin !== undefined && !await isLink(localPath)) await removeDeliveredSkillFiles(ledger.previous, localPath, origin, `skills/${name}`, scopeLabel);
+          else await remove(localPath);
           forgetDelivered(ledger.hashes, localPath);
           log.debug(`[${scopeLabel}] Cleaned up tombstoned ${type} ${name} from ${dir}`);
         }
@@ -1763,6 +1742,13 @@ async function pullForScope(
       }
     }
   }
+  // Project-only mode (c12 fork): every enabled tool's root, on every writing
+  // pull. Antigravity has no session hook to seed `.agents`, and its install
+  // probe is that root: a deleted one would silently drop its delivery.
+  if (localConfig.projectRoot && isProjectOnly(localConfig) && !options.dryRun) {
+    const { createProjectToolRoots } = await import('./project-agent-root.js');
+    await createProjectToolRoots({ cwd: localConfig.projectRoot }).catch((e: unknown) => log.debug(`Could not create tool roots: ${e instanceof Error ? e.message : String(e)}`));
+  }
 
   // Step 1b: Skip sync if the repo version hasn't changed since last pull
   let currentTargets: string[] | null = null;
@@ -2281,7 +2267,8 @@ async function pullForScope(
       if (skillsDir === null) continue;
       if (tool === CODEX_TOOL) {
         const swept = (name: string): boolean => !desiredSkillNames.has(name) && knownRepoSkillNames.has(name);
-        for (const name of await sweepSharedSkillCopies(localConfig, swept, ledger, scopeLabel)) {
+        const keep = keptSkillLine(scopeLabel, CODEX_TOOL, (name) => knownRepoSkillSources?.get(name));
+        for (const name of await sweepSharedSkillCopies(localConfig, swept, ledger, scopeLabel, keep)) {
           if (excludedSkills.has(name)) continue;
           undeliveredSkills.add(name);
           if (rootRepoSkillNames?.has(name)) rootSkillUndelivered = true;
@@ -2298,13 +2285,15 @@ async function pullForScope(
         // Same data-safety gate as cleanupInactiveNamespaceSkills: never delete a
         // deployed skill that differs from its team-repo source (local edits or
         // unpushed files). Keep + warn instead of silently destroying work.
-        if (!await safeToRemoveAgainstAny(skillDir, knownRepoSkillSources?.get(dir))) {
-          warnOnce(`[${scopeLabel}] Kept skill "${dir}" (${tool}): it has local changes or unpushed files not in the team repo (or could not be verified). Push or back them up, then delete it manually.`);
-          continue;
-        }
+        // teamai's files go, edited ones too, file by file; the member's stay (c12 fork, rule 1).
         if (await keepsTrackedCopy(skillDir)) continue;
         if (!await mayDeleteSkillCopy(localConfig, skillDir)) continue;
-        await remove(skillDir);
+        const skillOriginOfDir = skillOrigin(localConfig.repo.localPath, dir);
+        const keep = keptSkillLine(scopeLabel, tool, (name) => knownRepoSkillSources?.get(name));
+        const result = await removeDeliveredSkillFiles(ledger.previous, skillDir, skillOriginOfDir, `skills/${dir}`, scopeLabel, undefined, keep.line(dir), keep.sources(dir));
+        if (result === 'kept') continue;
+        forgetDelivered(ledger.hashes, skillDir);
+        if (result !== 'gone') continue;
         if (excludedSkills.has(dir)) {
           log.debug(`Removed excluded skill ${dir} from ${tool}`);
         } else {
@@ -2328,13 +2317,12 @@ async function pullForScope(
             // A name is no proof: the member's own skill can sit in a folder
             // of theirs. Only teamai's copy goes (#993); pull never delivers
             // here, so the member's stays without a line on every pull.
-            if (await judgeRemoval(ledger.previous, nestedSkillDir, skillOrigin(localConfig.repo.localPath, skillName)) !== 'remove') {
-              log.debug(`Kept ${nestedSkillDir}: it is not teamai's copy of the excluded skill ${skillName}`);
-              continue;
-            }
+            const nestedOrigin = skillOrigin(localConfig.repo.localPath, skillName);
             if (await keepsTrackedCopy(nestedSkillDir)) continue;
             if (!await mayDeleteSkillCopy(localConfig, nestedSkillDir)) continue;
-            await remove(nestedSkillDir);
+            // teamai's files go, edited ones too, file by file; the member's stay (c12 fork, rule 1).
+            const result = await removeDeliveredSkillFiles(ledger.previous, nestedSkillDir, nestedOrigin, `skills/${skillName}`, scopeLabel, undefined, `Kept ${nestedSkillDir}: it has local changes; delete it when you no longer need them.`);
+            if (result === 'kept') continue;
             forgetDelivered(ledger.hashes, nestedSkillDir);
             log.debug(`Removed excluded skill ${namespace}/${skillName} from ${tool}`);
           }

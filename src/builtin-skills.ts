@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { pathExists, remove } from './utils/fs.js';
+import { fileContentEqual, pathExists, remove } from './utils/fs.js';
+import { gitUntracked } from './git-exclude.js';
 import { log } from './utils/logger.js';
 import { warnOnce } from './utils/warn-once.js';
 import type { TeamaiConfig, LocalConfig } from './types.js';
@@ -504,7 +505,8 @@ async function packagedBuiltinSkillNames(builtinDir: string): Promise<string[]> 
 /** Pull's line for the `SKILL.md` in `destDir` it keeps in place of the built-in skill, or null when there is none to keep. */
 export async function keptStubLine(destDir: string, skillName: string): Promise<string | null> {
   const stub = path.join(destDir, 'SKILL.md');
-  if (!await pathExists(stub)) return null;
+  // A stub git still has in its index, though gone from disk, is the repository's too (c12 fork).
+  if (!await pathExists(stub)) return await gitUntracked(stub, 'entry') ? null : `Kept ${stub}: this repository tracks it. Restore or remove it with git to receive the built-in skill.`;
   if ((await fs.promises.lstat(stub)).isFile() && !await keepsTrackedCopy(stub)
     && await isOwnedFile(stub, 'SKILL.md', await ownedSkillFiles(skillName))) return null;
   return `Kept ${stub}: it is tracked or contains member instructions. Remove it to receive the built-in skill.`;
@@ -578,7 +580,9 @@ export async function deployBuiltinSkills(
       // name is the CLI's (`isCliOwnedSkillName`), so an existing shared copy
       // takes the stub; its files are judged by what a release shipped.
       const ownsShared = async (dir: string): Promise<boolean> => allowsSkillDirectory(baseDir, dir);
-      const destDir = await skillTarget({ tool, skillName, ownsShared }) ?? path.join(target.skillsDir, skillName);
+      const destDir = await skillTarget({ tool, skillName, ownsShared });
+      // No place: the tool cannot receive it, or the repository tracks a skill of that name (c12 fork).
+      if (destDir === null) continue;
 
       try {
         // Deployment and pruning follow the same repository boundary.
@@ -603,7 +607,10 @@ export async function deployBuiltinSkills(
         // references it points at stay together, a working old skill rather
         // than an old skill whose references are gone.
         await fse.ensureDir(destDir);
-        await fse.copy(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'), { overwrite: true });
+        // An identical stub is left as it is (c12 fork): no rewrite on every pull.
+        if (!await fileContentEqual(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'))) {
+          await fse.copy(path.join(srcDir, 'SKILL.md'), path.join(destDir, 'SKILL.md'), { overwrite: true });
+        }
         // Releases before the discovery stub deployed this same directory with a
         // references/ tree beside SKILL.md, ~39 KB of pre-stub instructions the
         // new SKILL.md no longer points at. The files those releases wrote go —

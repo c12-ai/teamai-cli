@@ -130,6 +130,17 @@ program
     // silent path that must never move 12MB, and only write commands trigger a
     // move (read-only commands use the double-read fallback). Dry-run previews.
     const name = actionCommand.name();
+    // `pull --prepare-checkout` (c12 fork): this process only supervises a
+    // child that prepares, migration below included, and ends its whole
+    // process group at the deadline.
+    if (name === 'pull' && actionCommand.opts().prepareCheckout && !opts.dryRun) {
+      const seconds = actionCommand.opts().deadline === undefined ? undefined : Number(actionCommand.opts().deadline);
+      const { DEFAULT_PREPARE_DEADLINE_MS, followSupervisor, isPrepareChild, superviseCheckoutPreparation } = await import('./prepare-checkout.js');
+      if (isPrepareChild()) followSupervisor();
+      else if (seconds === undefined || seconds > 0) {
+        process.exit(await superviseCheckoutPreparation(seconds === undefined ? DEFAULT_PREPARE_DEADLINE_MS : seconds * 1000, process.cwd()));
+      }
+    }
     if (TEAMAI_HOOK_SUBCOMMANDS.includes(name as (typeof TEAMAI_HOOK_SUBCOMMANDS)[number])) return;
     if (!triggersMigration(actionCommand)) return;
     try {
@@ -222,8 +233,20 @@ program
   .option('--silent', 'Silent mode (for hooks)')
   .option('--force', 'Force full sync even if repo is unchanged')
   .option('--team-ref <ref>', 'Pin this workspace to a branch, tag or commit of the team repo; the default branch unpins it')
+  .option('--prepare-checkout', 'Before an agent starts here: deliver offline from the local team clone, then check this checkout is complete; exit 3 with the reason when it is not')
+  .option('--deadline <seconds>', 'With --prepare-checkout: give up after this many seconds (default 90)')
   .action(async (cmdOpts) => {
     const globalOpts = program.opts() as GlobalOptions;
+    if (cmdOpts.prepareCheckout) {
+      // It writes the checkout by design; a preview would have to be a separate read-only path.
+      if (globalOpts.dryRun) program.error('--prepare-checkout has no --dry-run preview: it writes the checkout. Run it without --dry-run.', { exitCode: 1 });
+      setSilent(true);
+      const { prepareCheckoutChecked } = await import('./prepare-checkout.js');
+      const seconds = cmdOpts.deadline === undefined ? undefined : Number(cmdOpts.deadline);
+      if (seconds !== undefined && !(seconds > 0)) throw new Error(`--deadline must be a positive number of seconds, got ${cmdOpts.deadline}`);
+      process.exitCode = await prepareCheckoutChecked();
+      return;
+    }
     if (cmdOpts.silent) setSilent(true);
     const { pull } = await import('./pull.js');
     // Only notify when a real (non-dry-run) sync completed. The SessionStart hook
@@ -1253,7 +1276,11 @@ program
     // the 4.5s foreground handler budget, so it never truncates legitimate work.
     // The detached `--bg-only` child is unref'd and not awaited by the host, so
     // it is exempt and keeps its full budget to finish real syncs/downloads.
-    const HOOK_HARD_EXIT_MS = 7_000;
+    // Claude's session start in project-only mode may prepare a new checkout
+    // (prepare-session, c12 fork): Claude has no 10 s cap, and its entries
+    // carry no timeout, so the net sits above that handler's own budget.
+    const { projectOnlyRequested } = await import('./types.js');
+    const HOOK_HARD_EXIT_MS = tool === 'claude' && event === 'session-start' && projectOnlyRequested() ? 45_000 : 7_000;
     // Git (`--tool git`) has no hook timeout to stay under, and a cut here
     // would stop the inline delivery mid-write; its handler bounds itself.
     let hardExit: NodeJS.Timeout | undefined;
@@ -1790,7 +1817,12 @@ async function publishMaintenance(localConfig: LocalConfig, message: string, cha
  */
 export { program };
 
-if (!process.env.TEAMAI_COMMAND_TABLE_ONLY) {
+if (process.env.TEAMAI_PREPARE_WATCH) {
+  // The watcher of a `pull --prepare-checkout` child (c12 fork), no command.
+  const { watchPreparation } = await import('./prepare-checkout.js');
+  await watchPreparation(Number(process.env.TEAMAI_PREPARE_WATCH));
+  process.exit(0);
+} else if (!process.env.TEAMAI_COMMAND_TABLE_ONLY) {
   // Bundled runtimes first: a hook-spawned command may not inherit our PATH
   // (see bundled-runtime.ts) and pull shells out to git.
   ensureBundledRuntimeOnPath();

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fse from 'fs-extra';
@@ -199,10 +200,37 @@ export function isCacheValid(lastCheck: string | null, ttlMs: number = CACHE_TTL
  */
 const heldLockOwners = new Map<string, string>();
 
+/**
+ * A lock file as this release writes it (c12 fork): the holder's pid and PID
+ * namespace, and no top-level `pid`. A pid means nothing in another PID
+ * namespace (the host and a Dev Container sharing this checkout), and older
+ * releases, which read only a top-level `pid`, then treat the lock as held
+ * instead of probing a stranger's pid.
+ */
 interface LockPayload {
-  pid: number;
+  holder: { pid: number; ns: string };
   startedAt: string;
   owner: string;
+}
+
+let currentNamespace: string | undefined;
+
+/** This process's PID namespace: the host name, and on Linux the pid namespace inode. */
+export function pidNamespace(): string {
+  if (currentNamespace === undefined) {
+    let inode = '';
+    try {
+      inode = fs.readlinkSync('/proc/self/ns/pid');
+    } catch {
+      // No /proc (macOS): the host name alone tells a container from its host.
+    }
+    currentNamespace = inode ? `${os.hostname()}/${inode}` : os.hostname();
+  }
+  return currentNamespace;
+}
+
+function lockPayload(owner: string): string {
+  return JSON.stringify({ holder: { pid: process.pid, ns: pidNamespace() }, startedAt: new Date().toISOString(), owner } satisfies LockPayload);
 }
 
 /**
@@ -211,17 +239,21 @@ interface LockPayload {
  * on-disk lock from a previous install is still evaluated for staleness rather
  * than treated as un-owned garbage.
  */
-function parseLockContent(content: string): { pid: number; owner?: string } | null {
+function parseLockContent(content: string): { pid: number; owner?: string; ns?: string } | null {
   const trimmed = content.trim();
   if (!trimmed) return null;
   try {
     const json: unknown = JSON.parse(trimmed);
     // Legacy format: a bare PID, which is valid JSON too.
     if (typeof json === 'number') return Number.isInteger(json) ? { pid: json } : null;
-    const parsed = json as Partial<LockPayload>;
-    if (typeof parsed.pid === 'number' && !isNaN(parsed.pid)) {
-      return { pid: parsed.pid, owner: typeof parsed.owner === 'string' ? parsed.owner : undefined };
+    const parsed = json as Partial<LockPayload> & { pid?: unknown; owner?: unknown };
+    const owner = typeof parsed.owner === 'string' ? parsed.owner : undefined;
+    const holder = parsed.holder;
+    if (holder && typeof holder.pid === 'number' && !isNaN(holder.pid) && typeof holder.ns === 'string') {
+      return { pid: holder.pid, owner, ns: holder.ns };
     }
+    // An older release's payload: a top-level pid, no namespace.
+    if (typeof parsed.pid === 'number' && !isNaN(parsed.pid)) return { pid: parsed.pid, owner };
     return null;
   } catch {
     // Legacy format: the file held only the bare PID as a string.
@@ -259,12 +291,32 @@ export async function lockState(resolved: string): Promise<'live' | 'stale' | 'm
     log.warn(`${resolved} names no owner; treating it as held. Remove it if no teamai process is running.`);
     return 'live';
   }
+  // A pid from another PID namespace says nothing here: held, whatever its age
+  // (c12 fork). Never taken over on age, as a paused holder can outlast any
+  // limit; the waiter gives up instead. An older release's lock names no
+  // namespace, so its pid may be the host's or the container's: held too.
+  // A crash's leftover of that kind is removed by hand (the warning names it).
+  if (parsed.ns !== pidNamespace()) {
+    if (parsed.ns === undefined) log.warn(`${resolved} was written by an older teamai and names no PID namespace; treating it as held. Remove it if no teamai runs on this checkout, on the host or in a container.`);
+    return 'live';
+  }
   try {
     process.kill(parsed.pid, 0);
-    return 'live'; // process alive → lock genuinely held
+    // An exited process its parent has not reaped yet holds nothing (c12 fork).
+    return isZombie(parsed.pid) ? 'stale' : 'live'; // process alive → lock genuinely held
   } catch (err) {
     // EPERM: alive, owned by another user. ESRCH: the owning process is gone.
     return (err as NodeJS.ErrnoException).code === 'EPERM' ? 'live' : 'stale';
+  }
+}
+
+/** Whether `pid` has exited and waits only to be reaped (Linux `/proc`; false where it cannot tell). */
+export function isZombie(pid: number): boolean {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+  } catch {
+    return false;
   }
 }
 
@@ -348,11 +400,7 @@ async function removeIfOwner(target: string, owner: string): Promise<void> {
  * reclaimer cannot wedge stale-lock recovery forever.
  */
 async function acquireReclaimSentinel(sentinel: string, owner: string): Promise<boolean> {
-  const payload = JSON.stringify({
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-    owner,
-  } satisfies LockPayload);
+  const payload = lockPayload(owner);
   if (await exclusiveCreate(sentinel, payload)) return true;
   // Sentinel is held. Only reclaim it if its holder is gone.
   if ((await lockState(sentinel)) !== 'stale') return false;
@@ -399,11 +447,7 @@ export async function acquireLock(
   try {
     if (options.dryRun) return (await lockState(resolved)) !== 'live';
     const owner = randomUUID();
-    const payload = JSON.stringify({
-      pid: process.pid,
-      startedAt: new Date().toISOString(),
-      owner,
-    } satisfies LockPayload);
+    const payload = lockPayload(owner);
 
     // From the first real lock on, a best-effort sweep at process exit removes
     // whatever this process still holds (#1027). Dry runs never register it.
@@ -442,6 +486,38 @@ export async function acquireLock(
     }
   } catch (err) {
     throw new Error(`Cannot acquire lock ${resolved}: ${(err as Error).message}`, { cause: err });
+  }
+}
+
+/**
+ * Remove the lock at `resolved` when it names `pid` in this PID namespace and
+ * that process is gone (c12 fork): the lock of a preparation that was killed
+ * (SIGKILL runs no exit sweep), which a waiter in another namespace would
+ * hold forever. Done under the reclaim sentinel, so no reclaimer can replace
+ * the lock between the check and the removal: a successor's lock is never
+ * removed, and a reclaim in progress leaves this to that reclaimer.
+ */
+export async function releaseDeadHolderLock(resolved: string, pid: number): Promise<boolean> {
+  // Read-only first: a missing lock or another holder's is nothing to release, and needs no sentinel write.
+  const seen = await fse.readFile(resolved, 'utf-8').catch(() => null);
+  if (seen === null || parseLockContent(seen)?.pid !== pid) return false;
+  const owner = randomUUID();
+  const sentinel = `${resolved}.sentinel`;
+  try {
+    if (!(await acquireReclaimSentinel(sentinel, owner))) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const content = await fse.readFile(resolved, 'utf-8').catch(() => null);
+    const parsed = content === null ? null : parseLockContent(content);
+    if (parsed?.pid !== pid || parsed.ns !== pidNamespace() || (await lockState(resolved)) !== 'stale') return false;
+    await fse.remove(resolved);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await removeIfOwner(sentinel, owner);
   }
 }
 

@@ -32,7 +32,7 @@ import { deriveDispatchSessionId } from './utils/session-id.js';
 import { claudeHookRunsInAnotherHost } from './claude-hook-host.js';
 import { claimCopilotHookEvent } from './copilot-hook-claim.js';
 import { launchedBy, SESSION_RUN_PAYLOAD_KEY, sessionRun } from './launch-context.js';
-import { isSelfMode } from './types.js';
+import { isProjectOnly, isSelfMode } from './types.js';
 
 export { claudeHookRunsInAnotherHost };
 
@@ -523,29 +523,35 @@ export async function hookDispatchCli(
     }
 
     // Parent: kick off background handlers in a detached process first so they
-    // start working while we run the inline (foreground) pass.
+    // start working while we run the inline (foreground) pass. In project-only
+    // mode a Claude session's detached pull starts after the foreground pass instead
+    // (c12 fork): it must not finish a delivery between Claude's launch scan and
+    // the prepare-session check, which would then see a ready checkout and stay silent.
     let settling: Promise<void> | undefined;
-    if (dispatcher.hasBackground(event, matcher)) {
-      // Preserve one fallback ID across the parent and detached child. Without
-      // this, hosts that omit session_id produce different PID-based IDs and
-      // the foreground and post-pull paths can claim the same hint twice.
-      if (typeof stdin.session_id !== 'string' || !stdin.session_id) {
-        stdin.session_id = deriveDispatchSessionId(stdin, tool);
-      }
+    // Preserve one fallback ID across the parent and detached child. Without
+    // this, hosts that omit session_id produce different PID-based IDs and
+    // the foreground and post-pull paths can claim the same hint twice.
+    if (dispatcher.hasBackground(event, matcher) && (typeof stdin.session_id !== 'string' || !stdin.session_id)) {
+      stdin.session_id = deriveDispatchSessionId(stdin, tool);
+    }
+    const startBackground = async (): Promise<void> => {
       // The background pass reads a workflow launch from the payload, never from its own environment, which a child
       // started through WMI does not inherit. Only this process's environment can set it (#1176).
       const { LAUNCH_PAYLOAD_KEY, launchEnv, readLaunch } = await import('./launch-context.js');
       const launch = readLaunch(process.env);
       if (launch) stdin[LAUNCH_PAYLOAD_KEY] = launchEnv(launch);
       else delete stdin[LAUNCH_PAYLOAD_KEY];
-      settling = spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
-    }
+      await spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
+    };
+    const backgroundAfter = event === 'session-start' && tool === 'claude' && localConfig !== null && localConfig !== undefined && isProjectOnly(localConfig);
+    if (dispatcher.hasBackground(event, matcher) && !backgroundAfter) settling = startBackground();
 
     const output = await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');
 
     if (output) {
       await new Promise<void>((resolve) => process.stdout.write(output, () => resolve()));
     }
+    if (dispatcher.hasBackground(event, matcher) && backgroundAfter) settling = startBackground();
 
     // Started before the foreground pass, awaited after it: the Windows escape's
     // PowerShell startup overlaps that pass, and this process outlives the

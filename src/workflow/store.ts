@@ -94,7 +94,11 @@ const RunLockSchema = z.object({ run: RunIdSchema }).brand<'RunLock'>();
 /** Proof that the caller holds this machine's driver lock of `run`. Only `takeRunLock` makes one. */
 export type RunLock = z.infer<typeof RunLockSchema>;
 
-const LockOwnerSchema = z.object({ pid: z.number().int() });
+// A lock written by this release names its holder (c12 fork, `holder.pid`); an older one has a top-level pid.
+const LockOwnerSchema = z.union([
+  z.object({ holder: z.object({ pid: z.number().int() }) }).transform(({ holder }) => ({ pid: holder.pid })),
+  z.object({ pid: z.number().int() }),
+]);
 
 /** What `takeRunLock` did: ran its body, which answered `value`, or found the lock `busy` and ran nothing. */
 export type LockTaken<T> = { kind: 'held'; value: T } | { kind: 'busy'; error: { code: 'driver_running'; message: string } };

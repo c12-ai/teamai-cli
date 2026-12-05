@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { gitUntracked } from '../git-exclude.js';
 import path from 'node:path';
 import fse from 'fs-extra';
 import type { TeamaiConfig, LocalConfig } from '../types.js';
@@ -246,6 +247,8 @@ async function syncSkillsToLocal(
 
       // Quick check: if already equal, skip
       if (await dirTeamSubsetEqual(localSkillDir, teamSkillDir, [CONTRIBUTORS_FILE])) continue;
+      // A skill the repository tracks is the repository's (c12 fork): never replaced.
+      if (!await gitUntracked(localSkillDir, 'entry')) continue;
 
       // Differs — the whole skill must be at ONE base: a skill whose files
       // come from different revisions was edited.

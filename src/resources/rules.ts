@@ -1698,6 +1698,24 @@ export async function teamRulesContext(teamConfig: TeamaiConfig, localConfig: Lo
 }
 
 /**
+ * The team rules without a `paths:` condition, as `teamRulesContext` renders
+ * them (c12 fork). A tool that read its rules files before teamai delivered
+ * them gets these as session context; a path-scoped rule applies from its
+ * file instead, so it is not turned into an unconditional one.
+ */
+export async function unconditionalTeamRulesContext(teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<string | null> {
+  const { buildRolePullContext, resolveDesiredRules } = await import('./desired.js');
+  const { items } = await resolveDesiredRules(teamConfig, localConfig, await buildRolePullContext(localConfig));
+  const unconditional: ResourceItem[] = [];
+  for (const item of items) {
+    const content = await readFileSafe(item.sourcePath);
+    if (content && rulePaths(teamRuleData(content)).length === 0) unconditional.push(item);
+  }
+  const text = await inlinedRulesText(unconditional);
+  return text === '' ? null : `Team rules (from teamai):\n\n${text}`;
+}
+
+/**
  * Why an installed tool gets no rules in this scope, or what limits the
  * channel it gets them through, for init and doctor to print as notes rather
  * than failures (#946). Hermes reads its rules from the global SOUL.md and

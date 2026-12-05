@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { pidNamespace } from '../../update.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const cli = path.join(root, 'dist/index.js');
@@ -133,9 +134,11 @@ describe('real CLI doctor zombie lock cleanup (#1027)', () => {
     const live = path.join(teamai, '.sync-lock');
     const ownerless = path.join(teamai, 'dashboard', 'events.jsonl.lock');
     fs.mkdirSync(path.join(teamai, 'dashboard'), { recursive: true });
-    fs.writeFileSync(dead1, JSON.stringify({ pid: 999999, owner: 'gone', startedAt: 'x' }));
-    fs.writeFileSync(dead2, JSON.stringify({ pid: 999999, owner: 'gone', startedAt: 'x' }));
-    fs.writeFileSync(live, JSON.stringify({ pid: process.pid, owner: 'me', startedAt: 'x' }));
+    // The CLI shares this process's PID namespace (c12 fork lock payload).
+    const lock = (pid: number, owner: string) => JSON.stringify({ holder: { pid, ns: pidNamespace() }, owner, startedAt: 'x' });
+    fs.writeFileSync(dead1, lock(999999, 'gone'));
+    fs.writeFileSync(dead2, lock(999999, 'gone'));
+    fs.writeFileSync(live, lock(process.pid, 'me'));
     fs.writeFileSync(ownerless, '');
 
     const before = await runCli(home, ['doctor', '--json'], sandbox);

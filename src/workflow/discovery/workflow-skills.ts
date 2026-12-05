@@ -71,8 +71,9 @@ async function plan(teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise
     }
     for (const workflow of workflows) {
       const skillName = `${PREFIX}${workflow.name}`;
-      const dir = await skillTarget({ tool, skillName, ownsShared }) ?? path.join(target.skillsDir, skillName);
-      if (placed.has(dir)) continue;
+      const dir = await skillTarget({ tool, skillName, ownsShared });
+      // No place: the repository tracks a skill of that name (c12 fork), or the tool cannot receive it.
+      if (dir === null || placed.has(dir)) continue;
       placed.set(dir, { tool, workflow: workflow.name, dir, guardBase, content: renderWorkflowSkill(workflow, tool) });
     }
   }

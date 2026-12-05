@@ -798,7 +798,7 @@ describe('acquireLock', () => {
     const [, payloadArg, optsArg] = exclusive ?? [];
     expect(optsArg).toEqual({ flag: 'wx' });
     const parsed = JSON.parse(payloadArg as string);
-    expect(parsed.pid).toBe(process.pid);
+    expect(parsed.holder.pid).toBe(process.pid);
     expect(typeof parsed.owner).toBe('string');
     expect(parsed.owner.length).toBeGreaterThan(0);
   });
@@ -810,7 +810,10 @@ describe('acquireLock', () => {
     // for real in lock-atomic.test.ts.)
     mockedFse.link.mockImplementation((_tmp: string, target: string) =>
       target === '/tmp/test-lock' ? Promise.reject(eexist()) : Promise.resolve(undefined));
-    mockedFse.readFile.mockResolvedValue('99999999'); // dead pid → stale
+    // A dead pid in this process's own namespace → stale (c12 fork: a legacy lock names none and is held).
+    let ns = os.hostname();
+    try { ns = `${ns}/${fs.readlinkSync('/proc/self/ns/pid')}`; } catch { /* no /proc */ }
+    mockedFse.readFile.mockResolvedValue(JSON.stringify({ holder: { pid: 99999999, ns }, owner: 'dead' }));
     mockedFse.rename.mockResolvedValue(undefined);
 
     const result = await acquireLock('/tmp/test-lock');

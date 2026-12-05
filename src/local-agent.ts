@@ -367,7 +367,9 @@ const LOCK_HOLDER_ENV = 'TEAMAI_LOCAL_AGENT_LOCK_HOLDER';
 /** Whether this process runs as a command of the sync that holds the lock, so holds it too. */
 async function holdsParentLocalAgentLock(): Promise<boolean> {
   if (process.env[LOCK_HOLDER_ENV] !== String(process.ppid)) return false;
-  return (await readJson<{ pid?: number }>(localAgentLockPath()))?.pid === process.ppid;
+  // A lock this release wrote names its holder (`holder.pid`, c12 fork); an older one has a top-level pid.
+  const lock = await readJson<{ pid?: number; holder?: { pid?: number } }>(localAgentLockPath());
+  return (lock?.holder?.pid ?? lock?.pid) === process.ppid;
 }
 
 async function acquireLocalAgentLock(waitMs = 0): Promise<boolean> {
