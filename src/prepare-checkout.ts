@@ -16,16 +16,14 @@ import type { LocalConfig } from './types.js';
 import { isZombie, pidNamespace } from './update.js';
 
 export const NOT_READY_EXIT_CODE = 3;
-/** Every file is delivered, but the project commits no Codex SessionStart hook at all: it must commit one. */
+/** Every file is delivered, but Codex's committed hook cannot hand it the team's rules: the project must commit one. */
 export const CODEX_HOOK_MISSING_EXIT_CODE = 4;
 export const DEFAULT_PREPARE_DEADLINE_MS = 90_000;
 
 /**
  * `codexGap`: the files are delivered, but Codex's rules reach it only
- * through a hook the project commits, and the project commits none. No
- * delivery can repair it, so the checkout counts as delivered. A hook that is
- * there but broken (not JSON, never run on startup) or hands Codex no rules
- * is not ready: that is a configuration to fix, not an integration not set up.
+ * through a hook the project commits, and that hook is missing or hands it
+ * nothing. No delivery can repair it, so the checkout counts as delivered.
  */
 export type Readiness = { ready: true; codexGap?: string } | { ready: false; reason: string };
 
@@ -132,19 +130,17 @@ export async function checkoutReadiness(config: LocalConfig): Promise<Readiness>
     return notReady(`not-ready: ${missing.length} missing, ${differ.length} differ, ${unrecorded.length} not on the record (first: ${first})`);
   }
   if (enabled.includes('codex') && isProjectOnly(config)) {
-    // What the hook hands Codex, rendered as the team-rules handler renders it:
-    // checked first, so exit 4 (no hook) is only ever the sole gap.
-    const { committedSessionHookReadiness, deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
+    const { committedSessionHookReadiness } = await import('./instruction-targets.js');
+    if (!(await committedSessionHookReadiness('codex', { teamConfig, localConfig: config })).ready) {
+      return { ready: true, codexGap: 'Codex has no committed teamai SessionStart hook' };
+    }
+    // What that hook hands Codex, rendered as the team-rules handler renders it.
+    const { deliversInstructionsByHook, instructionHookTextFor } = await import('./instruction-targets.js');
     const { teamRulesContext } = await import('./resources/rules.js');
     const text = deliversInstructionsByHook('codex', config.scope) ? await instructionHookTextFor(teamConfig, config, 'codex') : '';
     if ((rules.length > 0 || Object.values(blocks).some(Boolean)) && !text && (await teamRulesContext(teamConfig, config)) === null) {
-      return notReady('the Codex SessionStart hook would hand it no team rules or instructions');
+      return { ready: true, codexGap: 'the Codex SessionStart hook would hand it no team rules or instructions' };
     }
-    const hook = await committedSessionHookReadiness('codex', { teamConfig, localConfig: config });
-    if (hook.state === 'broken') {
-      return notReady('the Codex hooks file the repository commits (or once committed) is changed, deleted, not valid JSON, of the wrong shape, or never runs the teamai SessionStart hook on startup');
-    }
-    if (hook.state === 'absent') return { ready: true, codexGap: 'Codex has no committed teamai SessionStart hook' };
   }
   return { ready: true };
 }

@@ -94,14 +94,12 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      counts as gone (`isZombie` in `src/update.ts`). Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `team-clone-branch: …`,
-     `not-ready: …`); exit 4 when everything else is ready (the rule text
-     Codex would get included) and the repository never committed a Codex
-     SessionStart hook: no delivery repairs that, so the checkout counts as
-     delivered (a Claude session there does not prepare it again), and the
-     project must commit the hook. A hook the repository has or had that is
-     changed or deleted here, not JSON, of the wrong shape, or never run on
-     startup is not ready (exit 3). A team clone on another branch than the
-     checkout's config follows is refused before anything is written. It refuses
+     `not-ready: …`); exit 4 when every file is delivered but Codex's
+     committed hook is missing or hands it no rules: no delivery repairs
+     that, so the checkout counts as delivered (a Claude session there does
+     not prepare it again), and the project must commit the hook. A team
+     clone on another branch than the checkout's config follows is refused
+     before anything is written. It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not
      run there; the output names `teamai script run postDeploy`
      (`src/prepare-checkout.ts`).

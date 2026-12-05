@@ -299,7 +299,7 @@ function hooksFileOf(tool: string, context: { teamConfig: TeamaiConfig; localCon
 export async function committedSessionHookReadiness(
   tool: string,
   context: { teamConfig: TeamaiConfig; localConfig: LocalConfig },
-): Promise<{ ready: boolean; fix: string; state: 'ready' | 'absent' | 'broken' }> {
+): Promise<{ ready: boolean; fix: string }> {
   const settings = context.teamConfig.toolPaths[tool]?.settings;
   const file = settings === undefined ? undefined : path.resolve(resolveHookScope(context.localConfig).baseDir, settings);
   const read = file === undefined ? undefined : await readJsonObject(file);
@@ -329,53 +329,13 @@ export async function committedSessionHookReadiness(
     });
   });
   // Committed: the project's own file, which every checkout of it has (an untracked one is one member's).
-  const committed = file !== undefined && (await gitTracks(file)).kind === 'tracked';
-  const ready = runs && committed;
-  const state = ready ? 'ready' as const : await hookGap(file, tool, read, committed, groups);
+  const ready = runs && file !== undefined && (await gitTracks(file)).kind === 'tracked';
   return {
     ready,
-    state,
     fix: `${file ?? `${tool}'s project hooks file`} registers no teamai SessionStart hook for ${tool}, so ${tool} sessions get no team `
       + 'instructions. In project-only mode teamai does not write this file, which the project commits: commit a SessionStart hook '
       + `in it that runs \`teamai hook-dispatch session-start --tool ${tool}\` through the project's teamai launcher.`,
   };
-}
-
-/**
- * Why a project's Codex hook does not run (c12 fork). `absent`: the repository
- * never committed a teamai SessionStart hook for `tool` and the file is as
- * committed: an integration not set up, the one gap `pull --prepare-checkout`
- * reports as exit 4. `broken`: anything else, a hook the repository has or had
- * that is changed, deleted, not JSON, of the wrong shape or never run here.
- */
-async function hookGap(
-  file: string | undefined,
-  tool: string,
-  read: Awaited<ReturnType<typeof readJsonObject>> | undefined,
-  committed: boolean,
-  groups: unknown,
-): Promise<'absent' | 'broken'> {
-  if (file === undefined) return 'absent';
-  if (read?.kind === 'invalid') return 'broken';
-  const hooks = read?.kind === 'ok' ? read.value.hooks : undefined;
-  const validGroups = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every((group) =>
-    typeof group === 'object' && group !== null && (group as { hooks?: unknown }).hooks !== undefined
-    && Array.isArray((group as { hooks?: unknown }).hooks)));
-  if (hooks !== undefined && (typeof hooks !== 'object' || hooks === null || Array.isArray(hooks) || !validGroups(groups))) return 'broken';
-  // A file the repository does not track is one member's: the repository never committed the integration.
-  if (!committed) return 'absent';
-  const dispatch = `hook-dispatch session-start.*--tool[= ]${tool}([^a-zA-Z0-9_-]|$)`;
-  if (new RegExp(dispatch).test(JSON.stringify(hooks ?? null))) return 'broken';
-  const { execFile } = await import('node:child_process');
-  const git = (args: string[]): Promise<{ code: number; out: string }> => new Promise((resolve) => {
-    execFile('git', args, { cwd: path.dirname(file), timeout: 10_000 }, (error, stdout) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, out: stdout }));
-  });
-  const name = path.basename(file);
-  // Changed or deleted here, against its commit.
-  if ((await git(['diff', '--quiet', 'HEAD', '--', name])).code !== 0) return 'broken';
-  // Committed once and removed since: not an integration the repository never set up.
-  const history = await git(['log', '-1', '--format=%H', `-G${dispatch}`, '--', name]);
-  return history.code !== 0 || history.out.trim() ? 'broken' : 'absent';
 }
 
 async function hooksInstalled(file: string, tool: string): Promise<boolean> {
