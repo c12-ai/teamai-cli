@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { channelReadiness } from '../instruction-targets.js';
+import { channelReadiness, committedSessionHookReadiness } from '../instruction-targets.js';
 import { TeamaiConfigSchema, type LocalConfig } from '../types.js';
 
 let tmp: string;
@@ -109,6 +109,30 @@ describe('channelReadiness codex-hooks in project-only mode (C12 fork)', () => {
     expect(channel.fix).toContain('teamai hook-dispatch session-start --tool codex');
     expect(channel.fix).not.toContain('teamai hooks inject');
     if (command === undefined) expect(await fse.pathExists(file)).toBe(false);
+  });
+
+  // c12 fork: `pull --prepare-checkout` exits 4 only for an absent hook (the repository
+  // commits none); one that is there but cannot run is broken, like a malformed file.
+  it.each([
+    ['no hooks file', undefined, true, 'absent'],
+    ['no teamai SessionStart entry', 'python3 .codex/hooks/session.py', true, 'absent'],
+    ['an entry for another tool', './.tools/bin/teamai hook-dispatch session-start --tool codex-internal', true, 'absent'],
+    ['an untracked hooks file', './.tools/bin/teamai hook-dispatch session-start --tool codex', false, 'absent'],
+    ['a commented-out launcher', '# ./.tools/bin/teamai hook-dispatch session-start --tool codex', true, 'broken'],
+    ['a launcher that only prints', 'echo ./.tools/bin/teamai hook-dispatch session-start --tool codex', true, 'broken'],
+    ['a committed launcher', './.tools/bin/teamai hook-dispatch session-start --tool codex', true, 'ready'],
+  ])('classifies %s', async (_name, command, committed, state) => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    if (command !== undefined) await fse.outputJson(path.join(project, '.codex', 'hooks.json'), hooksFile(command));
+    if (command !== undefined && committed) commit(project);
+    expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe(state);
+  });
+
+  it('classifies a committed hooks file that is not valid JSON as broken', async () => {
+    vi.stubEnv('TEAMAI_PROJECT_ONLY', '1');
+    await fse.outputFile(path.join(project, '.codex', 'hooks.json'), '{"hooks": {"SessionStart": [\n');
+    commit(project);
+    expect((await committedSessionHookReadiness('codex', { teamConfig: teamConfig(), localConfig: config })).state).toBe('broken');
   });
 
   it('outside project-only mode, checks the HOME hooks file teamai writes, as upstream does', async () => {

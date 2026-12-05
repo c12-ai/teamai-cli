@@ -94,10 +94,12 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
      counts as gone (`isZombie` in `src/update.ts`). Exit 0 when
      ready; exit 3 names why not (`not-a-project-checkout`, `no-team-clone`,
      `lock-held by <holder>`, `deadline`, `not-ready: …`); exit 4 when every
-     file is delivered but Codex's committed hook is missing or hands it no
-     rules: no delivery repairs that, so the checkout counts as delivered
+     file is delivered but the project commits no Codex SessionStart hook
+     at all: no delivery repairs that, so the checkout counts as delivered
      (a Claude session there does not prepare it again), and the project
-     must commit the hook. It refuses
+     must commit the hook. A committed hooks file that is not JSON, or names
+     the dispatch but never runs it on startup, or a hook that would hand
+     Codex no rules, is not ready (exit 3). It refuses
      `--dry-run`: it writes by design. A team `scripts.postDeploy` does not
      run there; the output names `teamai script run postDeploy`
      (`src/prepare-checkout.ts`).
@@ -199,10 +201,12 @@ upstream minor gets its own working branch `c12/v<major.minor>`.
 11. **A re-init of the same team keeps the member's choices** (excluded
     skills, tag subscriptions, recall and hint opt-outs, usage and co-author
     overrides, workflow and scoring settings, model aliases), so `init
-    --agent <tool>` adds a tool without undoing them. Without `--role` it
-    keeps the member's primary and additional roles, and without `--project`
-    their projects, and prompts for neither. (`memberPreferencesOf` and
-    `sameTeam` in `src/init.ts`.)
+    --agent <tool>` adds a tool without undoing them. On the same repo and
+    branch, without `--role` it keeps the member's own primary and additional
+    roles (those beneath a team assignment, never the assigned ones), and
+    without `--project` their projects, and prompts for neither. Another
+    branch has its own manifests, so neither is carried there.
+    (`memberPreferencesOf` and `sameTeam` in `src/init.ts`.)
 
 ### Dropped at 0.28.1
 

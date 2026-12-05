@@ -2117,12 +2117,16 @@ export async function init(options: GlobalOptions & {
   // A re-init of the same team without --role or --project keeps the member's
   // role and projects (c12 fork): `ichor team` re-runs init with only --agent to
   // add a tool, where nothing may prompt and nothing the member chose may change.
-  const sameTeam = carriedConfig?.repo.remote === repoInfo.httpsUrl ? carriedConfig : undefined;
-  if (sameTeam?.primaryRole !== undefined && options.role === undefined) {
+  // The same team means the same repo and branch: a branch has its own roles and projects.
+  const sameTeam = carriedConfig?.repo.remote === repoInfo.httpsUrl && (carriedConfig.repo.branch || undefined) === (teamBranch || undefined)
+    ? carriedConfig : undefined;
+  // The member's own roles, beneath any the team assigns (an overlay, never saved as theirs).
+  const ownRoles = sameTeam?.roleAssignment?.local ?? sameTeam;
+  if (ownRoles?.primaryRole !== undefined && options.role === undefined) {
     roleProfile = {
-      primaryRole: sameTeam.primaryRole,
-      additionalRoles: sameTeam.additionalRoles ?? [],
-      ...(sameTeam.resourceProfileVersion !== undefined ? { resourceProfileVersion: sameTeam.resourceProfileVersion } : {}),
+      primaryRole: ownRoles.primaryRole,
+      additionalRoles: ownRoles.additionalRoles ?? [],
+      ...(sameTeam?.resourceProfileVersion !== undefined ? { resourceProfileVersion: sameTeam.resourceProfileVersion } : {}),
     };
     rolePromptedEarly = true;
   }

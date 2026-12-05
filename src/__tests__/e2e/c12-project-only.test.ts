@@ -529,9 +529,16 @@ describe.skipIf(process.platform === 'win32')('project-only mode (C12 fork)', ()
     writeFile(project, '.codex/hooks.json', JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'set -e\n# teamai hook-dispatch session-start --tool codex\ntrue' }] }] } }));
     git(['add', '-A'], project);
     git(['commit', '-q', '-m', 'disabled codex hook'], project);
+    // It names the dispatch but never runs it: a broken hook, not one the project never set up (exit 3, not 4).
     const commented = await prepare(['--deadline', '30']);
-    expect(commented.code, commented.output).toBe(4);
-    expect(commented.output).toMatch(/is ready except for Codex: Codex has no committed teamai SessionStart hook/);
+    expect(commented.code, commented.output).toBe(3);
+    expect(commented.output).toMatch(/not ready: the committed Codex hooks file is not valid JSON or never runs/);
+    // So is a committed hooks file that is not JSON.
+    writeFile(project, '.codex/hooks.json', '{"hooks": {"SessionStart": [\n');
+    git(['add', '-A'], project);
+    git(['commit', '-q', '-m', 'malformed codex hook'], project);
+    const malformed = await prepare(['--deadline', '30']);
+    expect(malformed.code, malformed.output).toBe(3);
 
     // A git that hangs: the deadline holds, and no git child outlives the command.
     const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();

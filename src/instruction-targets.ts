@@ -299,7 +299,7 @@ function hooksFileOf(tool: string, context: { teamConfig: TeamaiConfig; localCon
 export async function committedSessionHookReadiness(
   tool: string,
   context: { teamConfig: TeamaiConfig; localConfig: LocalConfig },
-): Promise<{ ready: boolean; fix: string }> {
+): Promise<{ ready: boolean; fix: string; state: 'ready' | 'absent' | 'broken' }> {
   const settings = context.teamConfig.toolPaths[tool]?.settings;
   const file = settings === undefined ? undefined : path.resolve(resolveHookScope(context.localConfig).baseDir, settings);
   const read = file === undefined ? undefined : await readJsonObject(file);
@@ -329,9 +329,16 @@ export async function committedSessionHookReadiness(
     });
   });
   // Committed: the project's own file, which every checkout of it has (an untracked one is one member's).
-  const ready = runs && file !== undefined && (await gitTracks(file)).kind === 'tracked';
+  const committed = file !== undefined && (await gitTracks(file)).kind === 'tracked';
+  const ready = runs && committed;
+  // `absent`: the project commits no teamai SessionStart hook for this tool at all.
+  // `broken`: a committed file that is not JSON, or names the dispatch but never runs it on startup.
+  const mentioned = read?.kind === 'ok' && new RegExp(`hook-dispatch session-start\\b.*--tool[= ]${tool}(?![\\w-])`)
+    .test(JSON.stringify(read.value.hooks ?? null));
+  const state = ready ? 'ready' : committed && (read?.kind === 'invalid' || mentioned) ? 'broken' : 'absent';
   return {
     ready,
+    state,
     fix: `${file ?? `${tool}'s project hooks file`} registers no teamai SessionStart hook for ${tool}, so ${tool} sessions get no team `
       + 'instructions. In project-only mode teamai does not write this file, which the project commits: commit a SessionStart hook '
       + `in it that runs \`teamai hook-dispatch session-start --tool ${tool}\` through the project's teamai launcher.`,
